@@ -29,7 +29,7 @@ ${list}
 
 How to use it:
 - Sub-agents start with an EMPTY context (except "fork"), so put every detail they need in prompt and say exactly what to return.
-- Launch several agents in one turn (multiple tool calls) to run them in parallel. When the user lists several independent tasks, launch one agent per task in the same response; never give two parallel agents edits to the same files.
+- Launch several agents in one turn (multiple tool calls) to run them in parallel; never give two parallel agents edits to the same files.
 - Set run_in_background to true for long work: the call returns at once and you are notified automatically when the agent finishes. Do not poll, sleep or wait for it; continue with other work or end your turn.
 - An agent's final message is its report and is returned only to you; summarize what matters for the user.
 - Use send_message to give an existing agent follow-up instructions; it keeps its context.
@@ -48,7 +48,7 @@ export const QUESTION_SPEC: ToolSpec = fnSpec(QUESTION_TOOL,
 - Each question has 2-${MAX_OPTIONS} concise options with a short description of the trade-off. Do NOT add an "Other" option: the user can always pick "Other" and type an answer.
 - Use multiSelect: true when several options can apply at once.
 - If you recommend an option, put it first and end its label with " (Recommended)".
-- Ask everything you need in ONE call instead of several in a row. Do not use this for things you can find out by reading the code.`,
+- Ask everything you need in ONE call instead of several in a row.`,
   {
     questions: {
       type: 'array', minItems: 1, maxItems: MAX_QUESTIONS,
@@ -72,7 +72,7 @@ export const TODO_TOOL = 'todo_write';
 export const TODO_SPEC: ToolSpec = fnSpec(TODO_TOOL,
   `Create or update your task list for the current work; the user sees it as a live checklist. Send the COMPLETE list every time (it replaces the previous one).
 - Use it for tasks with 3 or more steps, and right after a plan is approved (one item per plan step).
-- Exactly one step should be in_progress while you work; mark a step completed immediately when it is done.
+- Keep exactly one step in_progress while you work; mark each step completed as soon as it is done, not in a batch at the end.
 - content is the step in imperative form ("Fix the login bug"); activeForm is the present-continuous form shown while it runs ("Fixing the login bug").
 - At most ${MAX_TODOS} steps. Skip the list for trivial single-step requests.`,
   {
