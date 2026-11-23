@@ -22,7 +22,7 @@ import { TODO_REMINDER_ROUNDS, TodoInput, formatTodos, todoEndReminder, todoRemi
 import { SKILL_TOOL, expandSkill, findSkill, skillToolSpec } from './skills';
 import { Mode, effortParams, isAllowed, requiresApproval } from './policy';
 import { MAX_PARALLEL_TOOLS, Serializer, isReadOnlyCommand, planBatches } from './scheduler';
-import { DEFAULT_CONTEXT, DEFAULT_RATIO, SUMMARY_SYSTEM, attachWorkingState, compactHistory, estimateTokens, pruneToolOutputs, shouldCompact, workingStateFor } from './compaction';
+import { DEFAULT_CONTEXT, DEFAULT_RATIO, SUMMARY_SYSTEM, attachWorkingState, compactHistory, dropSupersededReads, estimateTokens, pruneToolOutputs, shouldCompact, workingStateFor } from './compaction';
 import * as path from 'path';
 import { FileReadTracker, resolveIn } from './fstools';
 import { LoopGuard, withNudge } from './loopGuard';
@@ -176,15 +176,18 @@ export class Agent {
   }
 
   /**
-   * Keeps the conversation inside the model's context window: first trims old tool output, then (if still
-   * too large, or when `force` is set) summarizes everything before the latest turn. Returns true if history changed.
+   * Keeps the conversation inside the model's context window: first drops old file reads that a later read made out
+   * of date and trims old tool output, then (if still too large, or when `force` is set) summarizes everything before
+   * the latest turn. Returns true if history changed. Earlier messages are rewritten only here, never between
+   * compactions, so the gateway's prompt prefix cache stays valid in between.
    */
   async compact(opts: RunOptions, ui: AgentUi, force = false): Promise<boolean> {
     const { used, limit } = this.contextUsage();
     const ratio = this.deps.compactRatio?.() ?? DEFAULT_RATIO;
     if (!force && !shouldCompact(used, limit, ratio)) { ui.usage?.(used, limit); return false; }
 
-    const pruned = pruneToolOutputs(this.history, force ? 4 : 8);
+    const keep = force ? 4 : 8;
+    const pruned = pruneToolOutputs(dropSupersededReads(this.history, keep), keep);
     if (!force && !shouldCompact(estimateTokens(pruned), limit, ratio)) {
       this.history = pruned;
       ui.usage?.(estimateTokens(pruned), limit);
@@ -206,11 +209,11 @@ export class Agent {
         ui.spent?.(tokensSpent(out, sent));
         return out.content;
       }, carry, state(true));
-      this.history = res.summarized ? res.history : attachWorkingState(pruneToolOutputs(this.history, 2, 600), state(false));
+      this.history = res.summarized ? res.history : attachWorkingState(pruneToolOutputs(dropSupersededReads(this.history, 2), 2, 600), state(false));
       if (res.summarized) { this.turnStarts = res.turnStarts; }
     } catch (e: any) {
       if (e.message === 'Cancelled') { throw e; }
-      this.history = attachWorkingState(pruneToolOutputs(this.history, 2, 600), state(false));
+      this.history = attachWorkingState(pruneToolOutputs(dropSupersededReads(this.history, 2), 2, 600), state(false));
       ui.info(`Could not summarize the conversation (${e.message}); trimmed old tool output instead.`);
     }
     const after = estimateTokens(this.history);
