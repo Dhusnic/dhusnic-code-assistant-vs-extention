@@ -11,8 +11,8 @@
  *   loopGuard.ts       notices the model repeating itself within a turn, and the reminders that nudge it out
  *   selfReview.ts      the once-per-turn fresh-context review of the turn's diff before a turn that changed files ends
  *   planFirst.ts       holds the turn's first file change until the model has written a task list (once per turn)
- *   toolGroups.ts      rarely used tool groups (browser testing, web research) whose specs are sent only once the
- *                      model loads them with load_tools, so they do not cost tokens on every request
+ *   toolGroups.ts      the browser testing tools, whose specs are sent only once the model loads them with
+ *                      load_tools, so they do not cost tokens on every request
  */
 import { ChatMessage, StreamResult, ToolCall, ToolSpec } from './llm';
 import { contextLimitFromError, isContextLengthError } from './modelInfo';

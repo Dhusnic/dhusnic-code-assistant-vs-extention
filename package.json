@@ -446,7 +446,7 @@
                     "infraonAssistant.deferRareTools": {
                         "type": "boolean",
                         "default": true,
-                        "description": "Save tokens on every request by leaving rarely used tools (browser/API/database testing, web research beyond search and fetch) out of the request until the agent loads them with load_tools. The agent still sees what each group offers and can load it in one step. Turn off to always send every tool.",
+                        "description": "Save about 2,600 tokens on every request by leaving the browser testing tools out until the agent needs them: it sees what they do and loads them in one step (load_tools) when a task needs a browser. Turn off to always send every tool.",
                         "order": 4
                     },
                     "infraonAssistant.maxConcurrentAgents": {

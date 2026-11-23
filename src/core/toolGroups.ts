@@ -1,8 +1,8 @@
 /**
  * Deferred tool groups: tools most turns never use are left out of the request until the model asks for them.
  *
- * Every tool definition is re-sent with every request, so a large, rarely used set (the browser/API/database testing
- * tools are about 4,400 tokens, the web research tools about 1,600) costs that much on every step of every turn. A
+ * Every tool definition is re-sent with every request, so a large, rarely used set (the eight browser tools are about
+ * 2,600 tokens) costs that much on every step of every turn. A
  * tool with a `group` is deferred: its spec is not sent, and a small `load_tools` tool lists each deferred group with
  * a one-line description and the names of its tools, so the model still knows what exists and loads a group in one
  * call when the task needs it. From the next request on the group's specs are sent as usual.
@@ -11,6 +11,12 @@
  * is loaded from then on. Loaded groups are recovered from the conversation (groupsUsedIn), so a restored session
  * keeps them. Loading changes the tool list once, which costs one cold pass of the server's prefix cache; that is far
  * less than sending the group on every request. Pure: no vscode, unit-tested in plain Node.
+ *
+ * Only the browser tools are deferred, a choice checked against the real gateway model (qwen3-coder-next, 3 tries per
+ * request kind): the model loads a deferred group only when no loaded tool can stand in for it. Browser requests
+ * loaded the group and then opened the page every time. With api_test deferred, API-test requests went to curl through
+ * run_command; with the research tools deferred, package and paper questions went to web_search. Every other testing
+ * and web tool is therefore always sent: deferring a tool that has a stand-in changes what the agent does.
  */
 import { ChatMessage, ToolSpec } from './llm';
 import { Tool, fnSpec } from './tool';
@@ -19,9 +25,18 @@ export const LOAD_TOOLS = 'load_tools';
 
 /** One-line descriptions of the deferred groups, shown in the load_tools description. */
 export const GROUP_INFO: Record<string, string> = {
-  testing: 'drive a real browser (open pages, click/type, read the page, network, screenshots, accessibility/performance audits), test HTTP APIs, compare data sets, and query configured databases',
-  research: 'web research beyond web_search/web_fetch: download files, diff pages, library docs, package and vulnerability info, GitHub lookups, papers, tech search',
+  browser: 'needed for any check of a web page or UI at a URL (forms, validation messages, layout, console errors, network calls): open pages, click and type, read the page, network traffic, failure simulation, screenshots, accessibility/performance audits',
 };
+
+/** The group a tool is deferred in, or undefined when it is always sent (see the design comment). */
+export function groupFor(name: string): string | undefined {
+  return name.startsWith('browser_') ? 'browser' : undefined;
+}
+
+/** Tags the deferred tools with their group (new objects; the others are returned as they are). */
+export function deferRare(tools: Tool[]): Tool[] {
+  return tools.map((t) => { const g = groupFor(t.spec.function.name); return g ? { ...t, group: g } : t; });
+}
 
 /** Tags tools with a group (returns new objects, so cached tool lists are not changed). */
 export function inGroup(group: string, tools: Tool[]): Tool[] {

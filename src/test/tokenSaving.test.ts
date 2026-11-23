@@ -3,7 +3,7 @@ import * as assert from 'node:assert/strict';
 import { Agent } from '../core/agent';
 import { LlmFn, StreamResult, parseUsage } from '../core/llm';
 import { Tool, fnSpec } from '../core/tool';
-import { LOAD_TOOLS, deferredGroups, groupsUsedIn, inGroup, loadToolsSpec, parseLoadArgs } from '../core/toolGroups';
+import { LOAD_TOOLS, deferRare, deferredGroups, groupFor, groupsUsedIn, inGroup, loadToolsSpec, parseLoadArgs } from '../core/toolGroups';
 import { UsageTracker } from '../core/usage';
 import { call, recordingUi, text, tmpDir } from './helpers';
 
@@ -64,6 +64,14 @@ test('toolGroups: deferred groups, load_tools spec and argument checks', () => {
   assert.match(parseLoadArgs('{"groups":["nope"]}', ['testing']).error ?? '', /unknown group nope/);
   assert.match(parseLoadArgs('{}', ['testing']).error ?? '', /at least one group/);
   assert.match(parseLoadArgs('{bad', ['testing']).error ?? '', /not valid JSON/);
+});
+
+test('toolGroups: only the browser tools are deferred (tools with a stand-in stay loaded)', () => {
+  for (const n of ['browser_open', 'browser_act', 'browser_read', 'browser_close']) { assert.equal(groupFor(n), 'browser'); }
+  for (const n of ['api_test', 'db_query', 'data_compare', 'web_search', 'package_info', 'paper_search', 'read_file']) { assert.equal(groupFor(n), undefined); }
+  const tagged = deferRare([tool('browser_open'), tool('api_test')]);
+  assert.equal(tagged[0].group, 'browser');
+  assert.equal(tagged[1].group, undefined);
 });
 
 test('toolGroups: groups used in a conversation are recovered from load_tools calls and direct calls', () => {
