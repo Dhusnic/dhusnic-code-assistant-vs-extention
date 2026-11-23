@@ -443,6 +443,12 @@
                         "description": "Refine the repo map's classes and functions for Java, Kotlin, C#, Go and PHP with the language server's document symbols (only for the files shown in the map, in the background; the built-in patterns are used when no language server answers).",
                         "order": 4
                     },
+                    "infraonAssistant.deferRareTools": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Save tokens on every request by leaving rarely used tools (browser/API/database testing, web research beyond search and fetch) out of the request until the agent loads them with load_tools. The agent still sees what each group offers and can load it in one step. Turn off to always send every tool.",
+                        "order": 4
+                    },
                     "infraonAssistant.maxConcurrentAgents": {
                         "type": "number",
                         "default": 4,

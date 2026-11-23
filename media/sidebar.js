@@ -58,6 +58,7 @@
       <div class="kv"><span>Last 7 days</span><b>${u.week.requests} req · ${k(u.week.prompt + u.week.completion)} tokens</b></div>
       <div class="bars">${bars}</div>
       <div class="kv small"><span>Prompt / completion (7d)</span><b>${k(u.week.prompt)} / ${k(u.week.completion)}</b></div>
+      <div class="kv small" title="Prompt tokens the gateway answered from its prefix cache. 'Not reported' means the gateway does not cache prompts or does not report it."><span>Cached prompt (7d)</span><b>${u.week.cached ? `${k(u.week.cached)} · ${Math.round((u.week.cached / Math.max(1, u.week.prompt)) * 100)}%` : 'not reported'}</b></div>
       ${u.week.errors ? `<div class="kv small"><span>Failed requests (7d)</span><b class="warn">${u.week.errors}</b></div>` : ''}
       <div class="row-btns"><button class="link" id="settingsLink">Settings</button></div>`;
     $('modelSel').onchange = (e) => post({ type: 'setModel', value: e.target.value });

@@ -46,6 +46,8 @@ export interface RunResult {
   llmCalls: number;
   promptTokens: number;
   completionTokens: number;
+  /** Prompt tokens the gateway served from its prefix cache (0 when it does not report them). */
+  cachedTokens: number;
   toolCalls: Record<string, number>;
   filesChanged: string[];
   checkOutput: string;
@@ -61,7 +63,11 @@ export interface EvalReport {
   effort: Effort;
   repeat: number;
   runs: RunResult[];
-  summary: { tasks: number; runs: number; passed: number; passRate: number; perTask: Record<string, { passed: number; runs: number }> };
+  summary: {
+    tasks: number; runs: number; passed: number; passRate: number; perTask: Record<string, { passed: number; runs: number }>;
+    /** Token totals over all runs, to compare the cost of two versions on the same tasks (absent in older reports). */
+    tokens?: { prompt: number; completion: number; cached: number };
+  };
 }
 
 const CHECK_TIMEOUT_MS = 300_000;
@@ -150,12 +156,13 @@ async function runOne(task: EvalTask, run: number, opts: EvalOptions, deps: Eval
   const log: string[] = [];
   const note = (l: string) => log.push(`[${new Date().toISOString().slice(11, 19)}] ${l}`);
 
-  let llmCalls = 0, promptTokens = 0, completionTokens = 0;
+  let llmCalls = 0, promptTokens = 0, completionTokens = 0, cachedTokens = 0;
   const counted: LlmFn = async (cfg, messages, tools, onToken, signal, onToolProgress, onEvent) => {
     llmCalls++;
     const r = await deps.llm(cfg, messages, tools, onToken, signal, onToolProgress, onEvent);
     promptTokens += r.usage?.prompt ?? 0;
     completionTokens += r.usage?.completion ?? 0;
+    cachedTokens += r.usage?.cached ?? 0;
     if (r.content) { note(`assistant: ${r.content.slice(0, 2000)}`); }
     return r;
   };
@@ -198,7 +205,7 @@ async function runOne(task: EvalTask, run: number, opts: EvalOptions, deps: Eval
   if (!opts.keep) { try { fs.rmSync(path.join(base, 'original'), { recursive: true, force: true }); fs.rmSync(work, { recursive: true, force: true }); } catch { /* best effort */ } }
 
   return {
-    task: task.name, run, passed, reason, durationMs, llmCalls, promptTokens, completionTokens, toolCalls, filesChanged,
+    task: task.name, run, passed, reason, durationMs, llmCalls, promptTokens, completionTokens, cachedTokens, toolCalls, filesChanged,
     checkOutput: grade.output.slice(-4000), logFile, ...(opts.keep ? { workDir: work } : {}), ...(agentError ? { agentError } : {}), timedOut,
   };
 }
@@ -223,9 +230,11 @@ export async function runEval(opts: EvalOptions, deps: EvalDeps): Promise<EvalRe
     if (r.passed) { t.passed++; }
   }
   const passed = runs.filter((r) => r.passed).length;
+  const sum = (f: (r: RunResult) => number) => runs.reduce((n, r) => n + f(r), 0);
+  const tokens = { prompt: sum((r) => r.promptTokens), completion: sum((r) => r.completionTokens), cached: sum((r) => r.cachedTokens) };
   return {
     startedAt, model: opts.llmConfig.model, effort: opts.effort, repeat, runs,
-    summary: { tasks: opts.tasks.length, runs: runs.length, passed, passRate: runs.length ? passed / runs.length : 0, perTask },
+    summary: { tasks: opts.tasks.length, runs: runs.length, passed, passRate: runs.length ? passed / runs.length : 0, perTask, tokens },
   };
 }
 
@@ -242,7 +251,8 @@ export function formatReport(rep: EvalReport): string {
   const line = (r: string[]) => r.map((c, i) => c.padEnd(widths[i])).join('  ');
   const s = rep.summary;
   return [line(rows[0]), widths.map((w) => '-'.repeat(w)).join('  '), ...rows.slice(1).map(line), '',
-    `Overall: ${s.passed}/${s.runs} runs passed (${(s.passRate * 100).toFixed(0)}%) — model ${rep.model}, effort ${rep.effort}`].join('\n');
+    `Overall: ${s.passed}/${s.runs} runs passed (${(s.passRate * 100).toFixed(0)}%) — model ${rep.model}, effort ${rep.effort}`,
+    ...(s.tokens ? [`Tokens: ${s.tokens.prompt} prompt (${s.tokens.cached} cached) / ${s.tokens.completion} completion`] : [])].join('\n');
 }
 
 /** One line of the results history (eval/results/history.jsonl): enough to compare pass rates across releases. */
@@ -261,6 +271,8 @@ export interface HistoryEntry {
   perTask: Record<string, { passed: number; runs: number }>;
   /** Tasks left out because a toolchain they need is missing on this machine. */
   skipped: string[];
+  /** Token totals over all runs (absent in lines written before it was recorded). */
+  tokens?: { prompt: number; completion: number; cached: number };
 }
 
 export function historyEntry(rep: EvalReport, tasks: EvalTask[], version: string, skipped: string[] = []): HistoryEntry {
@@ -275,7 +287,7 @@ export function historyEntry(rep: EvalReport, tasks: EvalTask[], version: string
   return {
     date: rep.startedAt, version, model: rep.model, effort: rep.effort, repeat: rep.repeat,
     tasks: s.tasks, runs: s.runs, passed: s.passed, passRate: Math.round(s.passRate * 10000) / 10000,
-    byDifficulty, perTask: s.perTask, skipped,
+    byDifficulty, perTask: s.perTask, skipped, ...(s.tokens ? { tokens: s.tokens } : {}),
   };
 }
 

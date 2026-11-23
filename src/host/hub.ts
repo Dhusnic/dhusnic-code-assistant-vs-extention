@@ -39,7 +39,8 @@ import { createEditDiagnostics } from './editDiagnostics';
 import { ChangeJournal, isArtifactPath } from '../core/changeJournal';
 import { fetchContextWindow } from '../core/modelInfo';
 import { IgnoreMatcher, createIgnore } from '../core/glob';
-import type { WorkspaceRoot } from '../core/tool';
+import type { Tool, WorkspaceRoot } from '../core/tool';
+import { inGroup } from '../core/toolGroups';
 import type { EditorHost } from './features/editorActions';
 import { SafetyCenter } from './features/guard';
 import { ServerRegistry } from './features/servers';
@@ -55,6 +56,9 @@ export const PANEL_TYPE = 'infraonAssistant.session';
 const OTHER_WORKSPACE = 'That session belongs to another workspace. Open it from the VS Code window of that folder.';
 
 export interface SidebarSink { refresh(): void }
+
+/** Web tools sent with every request; the others load on demand (toolGroups.ts). */
+const ALWAYS_LOADED_WEB = new Set(['web_search', 'web_fetch', 'web_library']);
 
 /** Extension-wide owner of sessions, agents, tools, storage and every open session tab. */
 export class Hub {
@@ -383,7 +387,14 @@ export class Hub {
     vision: () => (this.web.visionModel() ? (dataUrl, q, signal) => this.web.describeImage(dataUrl, q, signal) : undefined),
     ocr: (buf, ext) => ocrImage(this.ctx.extensionUri.fsPath, buf, ext),
   });
-  private allTools(sid = '_shared', browserKey = sid) { return [...this.fsTools, this.imageView, ...this.repoMapTools(), ...createVsCodeTools(), ...createNavTools(), ...(this.cfg.get<boolean>('visibleTerminal', true) ? this.terminal.tools() : []), ...this.remote.tools(), ...this.web.tools(sid), ...this.testing.tools(browserKey), ...this.mcp.tools()]; }
+  private allTools(sid = '_shared', browserKey = sid) { return [...this.fsTools, this.imageView, ...this.repoMapTools(), ...createVsCodeTools(), ...createNavTools(), ...(this.cfg.get<boolean>('visibleTerminal', true) ? this.terminal.tools() : []), ...this.remote.tools(), ...this.webTools(sid), ...inGroup('testing', this.testing.tools(browserKey)), ...this.mcp.tools()]; }
+
+  /** Search, fetch and the source library stay loaded; the rest of the web tools form the deferred "research" group. */
+  private webTools(sid: string): Tool[] {
+    const all = this.web.tools(sid);
+    const core = all.filter((t) => ALWAYS_LOADED_WEB.has(t.spec.function.name));
+    return [...core, ...inGroup('research', all.filter((t) => !ALWAYS_LOADED_WEB.has(t.spec.function.name)))];
+  }
 
   checkpointsFor(sid: string, aid: string): CheckpointStore { return new CheckpointStore(path.join(this.ctx.globalStorageUri.fsPath, 'checkpoints', sid, aid)); }
 
@@ -526,6 +537,7 @@ export class Hub {
       llm: this.llmFor(sid),
       getConfig: (o) => this.llmConfig(o.model),
       tools: () => (sub ? toolsForType(this.allTools(sid, `${sid}#${aid}`), sub, DELEGATION_TOOLS) : this.allTools(sid)),
+      deferTools: () => this.cfg.get<boolean>('deferRareTools', true),
       memory: () => this.loadMemory(),
       checks: sub ? undefined : () => this.projectChecks(root),
       repoMap: () => this.repoMapSection(root),

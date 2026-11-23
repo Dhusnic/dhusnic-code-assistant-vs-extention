@@ -11,6 +11,8 @@
  *   loopGuard.ts       notices the model repeating itself within a turn, and the reminders that nudge it out
  *   selfReview.ts      the once-per-turn fresh-context review of the turn's diff before a turn that changed files ends
  *   planFirst.ts       holds the turn's first file change until the model has written a task list (once per turn)
+ *   toolGroups.ts      rarely used tool groups (browser testing, web research) whose specs are sent only once the
+ *                      model loads them with load_tools, so they do not cost tokens on every request
  */
 import { ChatMessage, StreamResult, ToolCall, ToolSpec } from './llm';
 import { contextLimitFromError, isContextLengthError } from './modelInfo';
@@ -32,6 +34,7 @@ import { selfReview, shouldSelfReview } from './selfReview';
 import { PlanFirstGate, planFirstActive, planFirstMessage } from './planFirst';
 import { CHECK_OUTPUT_CHARS, CheckCommand, DOC_FILE, NOT_RUN, checkFailureMessage, checkLabel, checkRoundsFor, checksPromptSection, digestCheckOutput, exitCodeOf, narrowCheck, narrowedLabel, sameDigest, scopeChecks } from './checks';
 import { findTestFiles } from './verify';
+import { LOAD_TOOLS, deferredGroups, groupsUsedIn, loadToolsSpec, parseLoadArgs } from './toolGroups';
 import {
   AGENT_TOOL, DELEGATION_TOOLS, PLAN_SPEC, PLAN_TOOL, QUESTION_SPEC, QUESTION_TOOL, SEND_SPEC, SEND_TOOL, TODO_SPEC, TODO_TOOL,
   agentToolSpec, buildSystemPrompt, queuedMessageText,
@@ -86,6 +89,8 @@ export class Agent {
   private waiting = new Map<string, () => Promise<void>>();
   /** Which files this agent has read, so edits are based on their current contents. */
   readonly reads = new FileReadTracker();
+  /** Deferred tool groups the model has loaded in this conversation (see toolGroups.ts). */
+  private loadedGroups = new Set<string>();
   /** Absolute paths changed in this agent's last turn (by any of its tools, commands or sub-agents). */
   lastChanged: string[] = [];
   /** Changes made for this agent outside its own tool calls (a background sub-agent), counted in its next turn. */
@@ -257,6 +262,7 @@ export class Agent {
   loadState(state: { history: ChatMessage[]; turnStarts: number[] }): void {
     this.cancel();
     this.history = [...state.history];
+    this.loadedGroups = groupsUsedIn(this.history, this.deps.tools());
     this.turnStarts = [...state.turnStarts];
     // Files may have changed while the session was closed: everything must be read again before it is edited.
     this.reads.clear();
@@ -275,8 +281,14 @@ export class Agent {
 
   protected toolFor(name: string): Tool | undefined { return this.deps.tools().find((t) => t.spec.function.name === name); }
 
+  /** Whether rarely used tool groups are deferred until loaded (on unless the host turns it off). */
+  private get deferring(): boolean { return this.deps.deferTools?.() ?? true; }
+
   protected specsFor(mode: Mode): ToolSpec[] {
-    const specs = this.deps.tools().filter((t) => isAllowed(mode, t.kind)).map((t) => t.spec);
+    const all = this.deps.tools().filter((t) => isAllowed(mode, t.kind));
+    const deferred = this.deferring ? deferredGroups(all, this.loadedGroups) : new Map<string, string[]>();
+    const specs = all.filter((t) => !t.group || !deferred.has(t.group)).map((t) => t.spec);
+    if (deferred.size) { specs.push(loadToolsSpec(deferred)); }
     const delegation = this.deps.subagent ? [] : [
       agentToolSpec(this.deps.agentTypes?.() ?? BUILTIN_AGENT_TYPES.filter((t) => t.readOnly)),
       ...(this.deps.sendToAgent ? [SEND_SPEC] : []),
@@ -536,7 +548,7 @@ export class Agent {
    */
   protected parallelSafe(tc: ToolCall, mode: Mode): boolean {
     const name = tc.function.name;
-    if (name === AGENT_TOOL || name === SKILL_TOOL) { return true; }
+    if (name === AGENT_TOOL || name === SKILL_TOOL || name === LOAD_TOOLS) { return true; }
     const tool = this.toolFor(name);
     if (!tool || !isAllowed(mode, tool.kind)) { return false; }
     if (tool.kind === 'read') { return true; }
@@ -799,6 +811,19 @@ export class Agent {
     return planFirstMessage(tc.function.name);
   }
 
+  /** load_tools: makes deferred tool groups available from the next request on. */
+  private execLoadTools(id: string, rawArgs: string, ui: AgentUi): string {
+    const tools = this.deps.tools();
+    const available = new Set(tools.filter((t) => t.group).map((t) => t.group as string));
+    const v = parseLoadArgs(rawArgs, available);
+    ui.toolStart(id, LOAD_TOOLS, 'meta', rawArgs, `Loaded tools: ${v.groups?.join(', ') ?? '?'}`);
+    const finish = (ok: boolean, text: string): string => { ui.toolEnd(id, ok, text); return text; };
+    if (!v.groups) { return finish(false, `ERROR: ${v.error}.`); }
+    for (const g of v.groups) { this.loadedGroups.add(g); }
+    const lines = v.groups.map((g) => `${g}: ${tools.filter((t) => t.group === g).map((t) => t.spec.function.name).join(', ')}`);
+    return finish(true, `Loaded. These tools are available from your next step on:\n${lines.join('\n')}`);
+  }
+
   /** todo_write: replaces the task list shown to the user. */
   private execTodo(id: string, rawArgs: string, ui: AgentUi): string {
     let args: unknown = {};
@@ -878,7 +903,10 @@ export class Agent {
     if (name === QUESTION_TOOL) { return this.execQuestion(id, rawArgs, ui, signal); }
     if (name === TODO_TOOL) { return this.execTodo(id, rawArgs, ui); }
     if (name === SKILL_TOOL && this.deps.skills) { return this.execSkill(id, rawArgs, ui); }
+    if (name === LOAD_TOOLS) { return this.execLoadTools(id, rawArgs, ui); }
     const tool = this.toolFor(name);
+    // A deferred tool called by name without load_tools still runs; its group is sent from now on.
+    if (tool?.group) { this.loadedGroups.add(tool.group); }
     if (!tool) { ui.toolStart(id, name, 'exec', rawArgs, name); ui.toolEnd(id, false, `unknown tool ${name}`); return `ERROR: unknown tool ${name}`; }
     let args: any;
     try { args = JSON.parse(rawArgs || '{}'); } catch {
