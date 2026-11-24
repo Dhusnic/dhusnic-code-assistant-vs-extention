@@ -78,7 +78,7 @@
 
   async function copyText(text, btn) {
     try { await navigator.clipboard.writeText(text); } catch { const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); }
-    if (btn) { const old = btn.innerHTML; btn.innerHTML = btn.classList.contains('ma') ? ICON.check : 'Copied'; btn.classList.add('done'); setTimeout(() => { btn.innerHTML = old; btn.classList.remove('done'); }, 1200); }
+    if (btn) { const old = btn.innerHTML; btn.innerHTML = btn.classList.contains('ma') || btn.classList.contains('io-btn') ? ICON.check : 'Copied'; btn.classList.add('done'); setTimeout(() => { btn.innerHTML = old; btn.classList.remove('done'); }, 1200); }
   }
 
   /* ================================================================ mermaid */
@@ -336,23 +336,62 @@
     if (!replaying) { scroll(); }
   }
 
+  /* ---------- shell commands: an IN/OUT box (copy or re-run the command; click to open the full output in a tab) ---------- */
+  // Local commands can be re-run in a VS Code terminal; remote_exec runs on a server, so it is copy-only.
+  const CMD_TOOLS = { run_command: { local: true }, remote_exec: { local: false } };
+  const PLAY = '<svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M4.5 2.8v10.4L13 8z"/></svg>';
+  function commandOf(m) {
+    if (!CMD_TOOLS[m.name]) { return null; }
+    let a = {};
+    try { a = JSON.parse(m.args || '{}') || {}; } catch { return null; }
+    const command = typeof a.command === 'string' ? a.command.trim() : '';
+    return command ? { command, cwd: typeof a.cwd === 'string' ? a.cwd : '', server: typeof a.server === 'string' ? a.server : '', local: CMD_TOOLS[m.name].local } : null;
+  }
+  function cmdHtml(c) {
+    const where = c.server ? `on ${c.server}` : c.cwd ? `in ${c.cwd}` : '';
+    return `<div class="io" title="Click to open the full output in an editor tab">
+      <div class="io-row in"><span class="io-k">IN</span><div class="io-v"><pre class="io-cmd">${esc(c.command)}</pre>${where ? `<div class="io-where">${esc(where)}</div>` : ''}</div>
+        <span class="io-acts"><button class="io-btn" data-io="copy" title="Copy command">${ICON.copy}</button>${c.local ? `<button class="io-btn" data-io="run" title="Run this command in a terminal">${PLAY}</button>` : ''}</span></div>
+      <div class="io-row out"><span class="io-k">OUT</span><div class="io-v"><pre class="io-out"><span class="muted">Running…</span></pre></div></div>
+    </div>`;
+  }
   function toolStart(m) {
     if (m.name === 'todo_write') { return; }   // represented by the task-list card
     cur = null; clearEmpty();
     const d = document.createElement('details');
+    const c = m.diff ? null : commandOf(m);
     // Edit-kind tools (file writes and edits) finish with a pen instead of a tick, so changes stand out from reads.
-    d.className = `tool running${m.name === 'agent' ? ' agent-tool' : ''}${m.kind === 'edit' ? ' edit' : ''}`; d.id = `t-${m.id}`;
+    d.className = `tool running${m.name === 'agent' ? ' agent-tool' : ''}${m.kind === 'edit' ? ' edit' : ''}${c ? ' cmd' : ''}`; d.id = `t-${m.id}`;
     const stat = m.diff ? ` <span class="muted">+${m.diff.added} −${m.diff.removed}</span>` : '';
-    d.innerHTML = `<summary><span class="status"></span><span class="label">${esc(m.detail || m.name)}${stat}</span></summary>${m.diff ? diffHtml(m.diff) : `<pre>${esc(m.args || '')}</pre>`}`;
+    d.innerHTML = `<summary><span class="status"></span><span class="label">${esc(m.detail || m.name)}${stat}</span></summary>${m.diff ? diffHtml(m.diff) : c ? cmdHtml(c) : `<pre>${esc(m.args || '')}</pre>`}`;
+    if (c) { d._cmd = c; }
     if (m.name === 'agent') { d.open = true; }
     host().appendChild(d); scroll();
   }
   function toolEnd(m) {
     const d = $(`t-${m.id}`); if (!d) { return; }
     d.classList.remove('running'); d.classList.add(m.ok ? 'ok' : 'fail');
-    if (m.result) { d.insertAdjacentHTML('beforeend', `<pre class="result">${esc(m.result)}</pre>`); }
+    const out = d.querySelector('.io-out');
+    if (out) {
+      d._cmd.output = m.result || '';
+      out.textContent = m.result || '(no output)';
+      out.classList.toggle('empty', !m.result);
+      // Only offer "click to see all" when the preview is actually cut off.
+      requestAnimationFrame(() => { out.closest('.io-row').classList.toggle('clipped', out.scrollHeight > out.clientHeight + 2); });
+    } else if (m.result) { d.insertAdjacentHTML('beforeend', `<pre class="result">${esc(m.result)}</pre>`); }
     if (d.classList.contains('agent-tool')) { d.open = false; }
   }
+  log.addEventListener('click', (e) => {
+    const box = e.target.closest('.tool.cmd .io'); if (!box) { return; }
+    const d = box.closest('.tool.cmd'), c = d._cmd; if (!c) { return; }
+    e.preventDefault(); e.stopPropagation();
+    const b = e.target.closest('[data-io]');
+    if (b && b.dataset.io === 'copy') { copyText(c.command, b); return; }
+    if (b && b.dataset.io === 'run') { post({ type: 'runCommand', command: c.command, cwd: c.cwd }); return; }
+    if (window.getSelection && String(window.getSelection()).length) { return; }   // selecting text to copy, not opening
+    const id = d.id.slice(2);
+    post({ type: 'openToolOutput', id, command: c.command, where: c.server ? `server ${c.server}` : c.cwd, output: d.classList.contains('running') ? '(still running)' : c.output || '(no output)', ok: d.classList.contains('ok') });
+  });
   function toolProgress(m) {
     const d = $(`t-${m.id}`); if (!d) { return; }
     let box = d.querySelector('.sublog');

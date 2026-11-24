@@ -1104,7 +1104,9 @@ export class Agent {
     const detail = relativizePaths(tool.describe(args), this.deps.root);
     if (preview) { preview = { ...preview, path: relativizePaths(preview.path, this.deps.root) }; }
     ui.toolStart(id, name, tool.kind, rawArgs, detail, preview);
-    const finish = (ok: boolean, text: string): string => { ui.toolEnd(id, ok, text.slice(0, 4000)); return text; };
+    // The chat shows a command's output in an IN/OUT box that opens in full in an editor tab, so exec tools keep more.
+    const uiMax = tool.kind === 'exec' ? 20000 : 4000;
+    const finish = (ok: boolean, text: string): string => { ui.toolEnd(id, ok, text.slice(0, uiMax)); return text; };
 
     if (!allowed) { return finish(false, `ERROR: ${name} is not allowed in ${opts.mode} mode.`); }
     if (restoreError) { return finish(false, `ERROR: ${restoreError}`); }
