@@ -1,4 +1,4 @@
-INFRAON CODE ASSISTANT 0.34.0 - INSTALL OR UPDATE (Windows)
+INFRAON CODE ASSISTANT 0.35.0 - INSTALL OR UPDATE (Windows)
 
 First install
 1. Right-click the zip -> Extract All (do not run from inside the zip).
@@ -21,6 +21,12 @@ What the installer does
 - Installs or updates the Infraon Code Assistant extension.
 - First install only: checks your key against the Infraon LLM gateway, then stores it in VS Code's
   encrypted storage.
+
+New in 0.35.0: shell commands you can copy, re-run and read in full
+- Commands the agent runs now show as a box with the command (IN) and a preview of its output (OUT).
+- Hover the box to copy the command, or to run it again yourself in a VS Code terminal (local
+  commands only; commands on remote servers can be copied).
+- Click the box to open the complete output in an editor tab.
 
 New in 0.34.0: updates in the sidebar, with clear errors
 - New Updates section in the Infraon sidebar: your version, whether an update is available, when it

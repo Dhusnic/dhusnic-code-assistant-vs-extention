@@ -1,8 +1,9 @@
 Hi team 👋
 
-Infraon Code Assistant 0.34.0 is out: updates in the sidebar, and bug fixes that start with the real cause 🔄🐞
+Infraon Code Assistant 0.35.0 is out: shell commands you can copy, re-run and read in full 💻, plus updates in the sidebar 🔄
 
 🆕 What's new
+• Commands the agent runs now show as an IN/OUT box: hover to copy the command or run it again in a terminal, click to open the full output in an editor tab
 • Updates in the sidebar: see your version and update status, and Check now / Install / Reload with one click. Update errors now explain the cause in plain words, with a button to fix it (e.g. open the missing setting)
 • Bug fixes start with the real cause: when you ask for a fix, the agent must first prove the root cause (code it read + a reproduction it ran) before it may change your code, and the reproduction must pass afterwards. No more patching the symptom. Turn off with infraonAssistant.diagnoseFirst = off
 • File and folder tools: the agent can create folders, move/rename, copy and delete files and folders (with approval, and undoable with rewind), and show a folder tree
