@@ -1,8 +1,12 @@
 import { ChatMessage, LlmFn, TokenUsage } from './llm';
 import { estimateTokens } from './compaction';
 
-/** Token/request counters per day, used by the sidebar "LLM" panel. Real numbers from the gateway when it reports them. */
-export interface DayUsage { requests: number; prompt: number; completion: number; errors: number; estimated: number }
+/**
+ * Token/request counters per day, used by the sidebar "LLM" panel. Real numbers from the gateway when it reports them.
+ * `cached` counts prompt tokens the gateway served from its prefix cache; it is optional because days stored before it
+ * existed lack it, and it stays 0 when the gateway does not report cache hits (the panel then says so).
+ */
+export interface DayUsage { requests: number; prompt: number; completion: number; errors: number; estimated: number; cached?: number }
 export type UsageData = Record<string, DayUsage>;
 
 const empty = (): DayUsage => ({ requests: 0, prompt: 0, completion: 0, errors: 0, estimated: 0 });
@@ -22,6 +26,7 @@ export class UsageTracker {
     if (!u) { day.estimated++; }
     day.prompt += used.prompt;
     day.completion += used.completion;
+    if (used.cached) { day.cached = (day.cached ?? 0) + used.cached; }
     if (sessionId) {
       const s = this.sessions.get(sessionId) ?? { prompt: 0, completion: 0, requests: 0 };
       s.prompt += used.prompt; s.completion += used.completion; s.requests++;
@@ -52,7 +57,7 @@ export class UsageTracker {
       const d = new Date(this.now()); d.setDate(d.getDate() - i);
       const v = this.data[dayKey(d)] ?? empty();
       days.push({ day: dayKey(d), ...v });
-      week.requests += v.requests; week.prompt += v.prompt; week.completion += v.completion; week.errors += v.errors; week.estimated += v.estimated;
+      week.requests += v.requests; week.prompt += v.prompt; week.completion += v.completion; week.errors += v.errors; week.estimated += v.estimated; week.cached = (week.cached ?? 0) + (v.cached ?? 0);
     }
     return { today, week, days };
   }

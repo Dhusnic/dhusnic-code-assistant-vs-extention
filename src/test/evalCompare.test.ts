@@ -170,7 +170,7 @@ test('eval args: --agent and Cline options', () => {
 
 test('comparison report: per task and per agent, naming the tasks where the agents differ', () => {
   const run = (agent: 'infraon' | 'cline', task: string, passed: boolean, durationMs: number): RunResult => ({
-    agent, task, run: 1, passed, reason: passed ? 'passed' : 'check failed', durationMs, llmCalls: 4, promptTokens: 1000, completionTokens: 100,
+    agent, task, run: 1, passed, reason: passed ? 'passed' : 'check failed', durationMs, llmCalls: 4, promptTokens: 1000, completionTokens: 100, cachedTokens: 0,
     llmMs: durationMs / 2, avgFirstByteMs: 300, failedLlmCalls: 0, toolCalls: {}, filesChanged: [], checkOutput: '', logFile: '', timedOut: false,
   });
   const sum = (rs: RunResult[]) => ({

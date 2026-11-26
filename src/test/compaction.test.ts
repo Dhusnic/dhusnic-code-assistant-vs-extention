@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import {
-  EARLIER_SUMMARY_HEADING, SUMMARY_ACK, SUMMARY_SYSTEM, TURN_SUMMARY_TITLE, attachWorkingState, changedFilesFrom, cleanSummary, compactHistory, compactLatestTurn, estimateTokens,
-  WORKING_STATE_TITLE, pruneToolOutputs, shouldCompact, transcript, workingState, workingStateFor,
+  EARLIER_SUMMARY_HEADING, SUMMARY_ACK, SUMMARY_SYSTEM, TURN_SUMMARY_TITLE, attachWorkingState, changedFilesFrom, cleanSummary, compactHistory, compactLatestTurn, dropSupersededReads,
+  estimateTokens, WORKING_STATE_TITLE, pruneToolOutputs, shouldCompact, transcript, workingState, workingStateFor,
 } from '../core/compaction';
 import { SUMMARY_PREFIX, historyToUi } from '../core/sessions';
 import { Agent } from '../core/agent';
@@ -37,6 +37,61 @@ test('pruneToolOutputs: clips only old, large tool results and never mutates inp
   assert.equal(out[4].content, big, 'recent output kept');
   assert.equal(msgs[2].content, big, 'input untouched');
   assert.equal(pruneToolOutputs(msgs, 2, 10000)[2].content, big, 'small outputs untouched');
+});
+
+const rd = (id: string, args: Record<string, unknown>) => a(null, [tc(id, 'read_file', JSON.stringify(args))]);
+const gone = (c: string | null | undefined) => /^\[older read of .* removed: the file was read again later\]$/.test(c ?? '');
+
+test('dropSupersededReads: an older full read is replaced by a later full read of the same (normalised) path', () => {
+  const msgs = [u('q'), rd('1', { path: '.\\src\\a.ts' }), t('1', 'old a'), rd('2', { path: 'src/a.ts' }), t('2', 'new a')];
+  const out = dropSupersededReads(msgs, 0);
+  assert.ok(gone(out[2].content), out[2].content ?? '');
+  assert.match(out[2].content!, /src\/a\.ts/);
+  assert.equal(out[4].content, 'new a', 'the latest read is kept');
+  assert.equal(msgs[2].content, 'old a', 'input untouched');
+});
+
+test('dropSupersededReads: replaces only reads whose range a later read covers', () => {
+  const msgs = [
+    rd('1', { path: 'a.ts' }), t('1', 'full'),
+    rd('2', { path: 'a.ts', start_line: 10, end_line: 20 }), t('2', 'part'),
+    rd('3', { path: 'b.ts', start_line: 5, end_line: 8 }), t('3', 'b small'),
+    rd('4', { path: 'b.ts', start_line: 1, end_line: 50 }), t('4', 'b wider'),
+  ];
+  const out = dropSupersededReads(msgs, 0);
+  assert.equal(out[1].content, 'full', 'a later partial read does not replace an earlier full read');
+  assert.equal(out[3].content, 'part');
+  assert.ok(gone(out[5].content), 'a later wider range covers an earlier narrower one');
+  assert.equal(out[7].content, 'b wider');
+});
+
+test('dropSupersededReads: leaves other paths, other tools, failed reads and recent messages alone', () => {
+  const msgs = [
+    rd('1', { path: 'a.ts' }), t('1', 'a once'),
+    a(null, [tc('2', 'grep', '{"path":"b.ts"}')]), t('2', 'grep out'),
+    rd('3', { path: 'b.ts' }), t('3', 'ERROR: no such file'),
+    rd('4', { path: 'c.ts' }), t('4', 'c old'),
+    rd('5', { path: 'b.ts' }), t('5', 'b'),
+    rd('6', { path: 'c.ts' }), t('6', 'c new'),
+  ];
+  const out = dropSupersededReads(msgs, 6);
+  assert.equal(out[1].content, 'a once', 'a path not read again is kept');
+  assert.equal(out[3].content, 'grep out', 'other tools are kept');
+  assert.equal(out[5].content, 'ERROR: no such file', 'failed reads are kept');
+  assert.equal(out[7].content, 'c old', 'messages among the last keepRecent are kept');
+  assert.ok(gone(dropSupersededReads(msgs, 4)[7].content), 'outside keepRecent it is replaced');
+  const failedLater = [rd('1', { path: 'a.ts' }), t('1', 'a'), rd('2', { path: 'a.ts' }), t('2', 'ERROR: gone')];
+  assert.equal(dropSupersededReads(failedLater, 0)[1].content, 'a', 'a failed later read supersedes nothing');
+});
+
+test('dropSupersededReads: keeps tool call ids, roles and order, so every call keeps its result', () => {
+  const msgs = [u('q'), a('two at once', [tc('1', 'read_file', '{"path":"a.ts"}'), tc('2', 'read_file', '{"path":"b.ts"}')]), t('1', 'a'), t('2', 'b'),
+    rd('3', { path: 'a.ts' }), t('3', 'a again'), rd('4', { path: 'b.ts' }), t('4', 'b again')];
+  const out = dropSupersededReads(msgs, 0);
+  assert.equal(out.length, msgs.length);
+  assert.deepEqual(out.map((m) => [m.role, m.tool_call_id, m.tool_calls?.map((c) => c.id)]), msgs.map((m) => [m.role, m.tool_call_id, m.tool_calls?.map((c) => c.id)]));
+  assert.ok(gone(out[2].content) && gone(out[3].content));
+  assert.equal(out[1], msgs[1], 'assistant messages are the same objects');
 });
 
 test('transcript: renders tool calls with results and keeps only the recent tail when huge', () => {

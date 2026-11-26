@@ -89,6 +89,8 @@ export interface AgentDeps {
   llm: LlmFn;
   getConfig: (opts: RunOptions) => Promise<LlmConfig> | LlmConfig;
   tools: () => Tool[];
+  /** Defer rarely used tool groups until the model loads them (toolGroups.ts). Missing: on. */
+  deferTools?: () => boolean;
   memory?: () => Promise<string> | string;
   activeFile?: () => string | undefined;
   snapshot?: (turn: number, absPath: string) => Promise<void>;

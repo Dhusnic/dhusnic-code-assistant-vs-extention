@@ -1,6 +1,9 @@
 /**
- * Keeps a conversation inside the model's context window. First old tool output is clipped (keeping its head and
- * tail, since a command's result is usually at the end); when that is not enough, everything before the latest user
+ * Keeps a conversation inside the model's context window. First old file reads that a later read of the same file
+ * (covering at least the same lines) made out of date are replaced by a short marker (dropSupersededReads), then old
+ * tool output is clipped (keeping its head and tail, since a command's result is usually at the end). Both rewrite
+ * earlier messages, which breaks the gateway's prompt prefix cache, so they run only at compaction time, never
+ * between compactions. When that is not enough, everything before the latest user
  * turn is replaced by a summary written by the model. A summary loses detail the model needs to carry on, so a
  * deterministic "Working state" block is appended to it: the files changed in this session (with approximate +/- line
  * counts taken from the edit tool calls), the current task list, the last check results and the latest user request
@@ -58,6 +61,48 @@ export function pruneToolOutputs(messages: ChatMessage[], keepRecent = 8, maxCha
     const omitted = c.length - headChars - tailChars;
     return { ...m, content: `${c.slice(0, headChars)}\n...[${omitted} ${TRIM_MARK}\n${tailChars ? c.slice(-tailChars) : ''}` };
   });
+}
+
+const FAILED = /^(ERROR|DENIED|BLOCKED)/;
+interface ReadRange { path: string; start: number; end: number }
+
+/** The file and 1-based line range a read_file call asked for; no range means the whole file. */
+function readRange(args: string): ReadRange | undefined {
+  let a: any;
+  try { a = JSON.parse(args || '{}'); } catch { return undefined; }
+  if (typeof a?.path !== 'string' || !a.path) { return undefined; }
+  const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+  return { path: normPath(a.path), start: Math.max(1, num(a.start_line) ?? 1), end: num(a.end_line) ?? Infinity };
+}
+
+/**
+ * Replaces the result of a read_file call outside the last `keepRecent` messages with a short marker when a later
+ * successful read of the same path covers at least the same lines (a read without a range covers the whole file), so
+ * the model keeps only the newest copy. Failed reads, and reads never repeated, are kept. Tool call ids and message
+ * order are unchanged, so every call still has its result. Pure: returns a new array.
+ */
+export function dropSupersededReads(messages: ChatMessage[], keepRecent = 8): ChatMessage[] {
+  const cutoff = messages.length - keepRecent;
+  const calls = new Map<string, ReadRange>();
+  for (const m of messages) {
+    for (const c of m.role === 'assistant' ? m.tool_calls ?? [] : []) {
+      const r = c.function.name === 'read_file' ? readRange(c.function.arguments) : undefined;
+      if (r) { calls.set(c.id, r); }
+    }
+  }
+  // Walk backwards, remembering the successful reads seen so far (all later than the current message).
+  const later: ReadRange[] = [];
+  const out = messages.slice();
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    const r = m.role === 'tool' && m.tool_call_id ? calls.get(m.tool_call_id) : undefined;
+    if (!r || FAILED.test(m.content ?? '')) { continue; }
+    if (i < cutoff && later.some((l) => l.path === r.path && l.start <= r.start && l.end >= r.end)) {
+      out[i] = { ...m, content: `[older read of ${r.path} removed: the file was read again later]` };
+    }
+    later.push(r);
+  }
+  return out;
 }
 
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s);
