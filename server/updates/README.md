@@ -28,10 +28,11 @@ Checking the route: `curl -k https://172.16.48.75:30400/infraon-assistant/update
 
 ## Installer downloads (first installs)
 
-Copy `InfraonCodeAssistant-Installer.zip` and `InfraonCodeAssistant-Mac-Installer.zip` from the repo root to `/srv/infraon-assistant/downloads/`. The Teams message links to:
+Copy `InfraonCodeAssistant-Installer.zip`, `InfraonCodeAssistant-Mac-Installer.zip` and `InfraonCodeAssistant-Linux-Installer.zip` from the repo root to `/srv/infraon-assistant/downloads/`. The Teams message links to:
 
 - https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Installer.zip
 - https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Mac-Installer.zip
+- https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Linux-Installer.zip
 
 ## Signing key
 

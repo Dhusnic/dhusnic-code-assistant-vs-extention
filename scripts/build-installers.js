@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /*
- * Builds InfraonCodeAssistant-Installer.zip (Windows) and InfraonCodeAssistant-Mac-Installer.zip from the committed tree:
+ * Builds InfraonCodeAssistant-Installer.zip (Windows), InfraonCodeAssistant-Mac-Installer.zip and
+ * InfraonCodeAssistant-Linux-Installer.zip (one zip for every distro: the .vsix is platform-neutral and install.sh picks
+ * the distro's own way to install VS Code) from the committed tree:
  *   node scripts/build-installers.js            (uses infraon-code-assistant-<package.json version>.vsix in the repo root)
  * Installer files are read from HEAD, never the working tree, so a zip cannot ship uncommitted edits; the script refuses
  * to run while they have changes. Only the current .vsix is packed (no older ones), scripts keep their executable bit
- * on macOS, and timestamps are fixed so the same commit and package always give the same zip.
+ * on macOS and Linux, and timestamps are fixed so the same commit and package always give the same zip.
  */
 'use strict';
 const { execFileSync } = require('child_process');
@@ -18,6 +20,7 @@ const MTIME = new Date('2026-01-01T00:00:00Z');
 const TARGETS = [
   { dir: 'installer', zip: 'InfraonCodeAssistant-Installer.zip', exec: [] },
   { dir: 'installer-mac', zip: 'InfraonCodeAssistant-Mac-Installer.zip', exec: ['install.sh', 'Install-InfraonAssistant.command'] },
+  { dir: 'installer-linux', zip: 'InfraonCodeAssistant-Linux-Installer.zip', exec: ['install.sh', 'Install-InfraonAssistant.sh'] },
 ];
 const NOT_SHIPPED = new Set(['TEAMS_MESSAGE.txt']);
 

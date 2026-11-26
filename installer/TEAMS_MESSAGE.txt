@@ -23,6 +23,7 @@ Infraon Code Assistant 0.35.0 is out: shell commands you can copy, re-run and re
 ⬇️ Download (office network / VPN only)
 • Windows: https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Installer.zip
 • Mac: https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Mac-Installer.zip
+• Linux (any distro): https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Linux-Installer.zip
 If your browser says "Your connection is not private", that's expected: our server uses an internal certificate. Click Advanced → Proceed to 172.16.48.75.
 
 🪟 Windows: install or update (1 minute)
@@ -38,8 +39,14 @@ If your browser says "Your connection is not private", that's expected: our serv
 4. If VS Code was open: Cmd+Shift+P → "Developer: Reload Window"
 If the .command doesn't open: open Terminal, type "bash " (with a space), drag install.sh into the window, press Return.
 
+🐧 Linux (Ubuntu, Debian, Fedora, RHEL, openSUSE, Arch, ...): install or update (1 minute)
+1. Extract the downloaded zip, right-click inside the folder → Open in Terminal
+2. Run: bash install.sh (it installs VS Code for your distro if needed; you may be asked for your sudo password)
+3. Already installed: nothing is asked. New user: paste your API key when asked
+4. If VS Code was open: Ctrl+Shift+P → "Developer: Reload Window"
+
 ⚠️ Notes
-• Run only the installer (.bat / .command). Don't double-click the .vsix file.
+• Run only the installer (.bat / .command / install.sh). Don't double-click the .vsix file.
 • Need to change your key? Ctrl/Cmd+Shift+P → "Infraon Assistant: Set API Key"
 • Don't share your API key in chat. Ask me for yours if you don't have one.
 
