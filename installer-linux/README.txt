@@ -2,7 +2,7 @@ INFRAON CODE ASSISTANT 0.35.0 - INSTALL OR UPDATE (Linux: Ubuntu, Debian, Mint, 
 Rocky, Alma, CentOS, openSUSE, Arch, Manjaro and others)
 
 First install
-1. Extract the zip (right-click -> Extract Here, or: unzip InfraonCodeAssistant-Linux-Installer.zip -d infraon).
+1. Extract the zip (right-click -> Extract Here, or: unzip InfraonCodeAssistant-Linux-Installer-0.35.0.zip -d infraon).
 2. Open a terminal in the extracted folder (right-click -> Open in Terminal) and run:
        bash install.sh
    (Or double-click  Install-InfraonAssistant.sh  if your file manager offers "Run as a Program".)
