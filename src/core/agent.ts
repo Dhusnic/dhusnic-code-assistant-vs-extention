@@ -573,9 +573,12 @@ export class Agent {
           // Changes from before this batch (the user typing, a background agent) are not this batch's doing.
           if (feed) { cursor = feed.cursor(); }
           const results = batch.length === 1 ? [await exec(batch[0])] : await Promise.all(batch.map(exec));
-          const seen = feed ? await feed.changedSince(cursor, batch.some((tc) => this.mayChangeFiles(tc, run.mode))) : undefined;
+          const mayChange = batch.some((tc) => this.mayChangeFiles(tc, run.mode));
+          const seen = feed ? await feed.changedSince(cursor, mayChange) : undefined;
           if (seen) { cursor = seen.cursor; }
-          const external = [...(seen?.paths ?? []), ...this.takePending()];
+          // The feed is workspace-wide (the user saving, other chats, git): a batch of reads and searches cannot have
+          // caused what it saw, so those changes are not this turn's and must not trigger checks, review or a summary.
+          const external = [...(mayChange ? seen?.paths ?? [] : []), ...this.takePending()];
           if (external.length) { dirty = true; this.noteChanged(external); }
           batch.forEach((tc, j) => {
             // A held or refused call did not run: it is neither a failure or repeat for the loop guard nor a change.

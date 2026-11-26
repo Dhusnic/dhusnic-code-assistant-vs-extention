@@ -136,6 +136,25 @@ test('search: files and count modes, glob, path and case options (all engines)',
   }
 });
 
+test('search: path may name a single file, also when the index is warm, stale or skips it (all engines)', async () => {
+  const root = await repo({ ...FIXTURE, '.gitignore': 'secret.py\n', 'secret.py': 'verify_token = 1\n' });
+  for (const eng of await engines(root)) {
+    const tag = eng.rgPath ? 'rg' : 'js';
+    await eng.index.files(); // warm: auto mode then prefers the built-in engine
+    const one = await search(eng, { pattern: 'verify_token', path: 'tests/test_auth.py' });
+    assert.deepEqual(one.files.map((f) => [f.file, f.count]), [['tests/test_auth.py', 3]], tag);
+    // Windows separators still name the file.
+    assert.equal((await search(eng, { pattern: 'verify_token', path: 'tests\\test_auth.py' })).totalMatches, 3, tag);
+    // Created after the index was built.
+    await fs.writeFile(path.join(root, 'src', 'late.py'), 'verify_token()\n');
+    assert.equal((await search(eng, { pattern: 'verify_token', path: 'src/late.py' })).totalMatches, 1, tag);
+    // Named explicitly although gitignored.
+    assert.equal((await search(eng, { pattern: 'verify_token', path: 'secret.py' })).totalMatches, 1, tag);
+    // A folder name that is a prefix of a sibling does not leak into it.
+    assert.deepEqual((await search(eng, { pattern: 'verify_token', path: 'src' })).files.every((f) => f.file.startsWith('src/')), true, tag);
+  }
+});
+
 test('search: context lines are marked and adjacent hunks are merged (all engines)', async () => {
   const root = await repo(FIXTURE);
   for (const eng of await engines(root)) {
@@ -233,6 +252,8 @@ test('tool grep: output modes, path scoping, option validation', async () => {
   assert.doesNotMatch(await run({ pattern: 'verify_token', path: 'tests' }), /src\/auth\.py/);
   assert.match(await run({ pattern: 'jwt', context: 1, glob: '*.py' }), /\n {2}2- /);
   await assert.rejects(run({ pattern: 'x', path: '../..' }), /outside workspace/);
+  assert.match(await run({ pattern: 'verify_token', path: path.join(root, 'src', 'auth.py') }), /^Found 1 match in 1 file/, 'absolute file path');
+  assert.match(await run({ pattern: 'zzz', path: 'src/auth.py' }), /^No matches for \/zzz\/ in src\/auth\.py /, 'the scope is named');
 });
 
 test('tools: writes and commands invalidate the index so new files are found immediately', async () => {

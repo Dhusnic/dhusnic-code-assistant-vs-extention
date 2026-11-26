@@ -165,7 +165,7 @@ body.session #hdr .title { cursor: pointer; }
 .mermaid-block pre { margin: 0; padding: 8px 10px; overflow-x: auto; }
 .mermaid-svg { padding: 10px; overflow-x: auto; text-align: center; }
 .mermaid-svg svg { max-width: 100%; height: auto; }
-.mermaid-err { padding: 6px 10px; color: var(--vscode-errorForeground); font-size: 12px; }
+.mermaid-err { padding: 6px 10px; color: var(--vscode-errorForeground); font-size: 12px; white-space: pre-wrap; font-family: var(--vscode-editor-font-family); }
 
 /* ---------- sidebar ---------- */
 body.sidebar { overflow-y: auto; }

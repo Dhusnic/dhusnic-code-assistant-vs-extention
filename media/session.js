@@ -92,7 +92,8 @@
       s.nonce = scriptNonce; s.src = document.body.dataset.mermaid;
       s.onload = () => {
         const dark = document.body.classList.contains('vscode-dark') || document.body.classList.contains('vscode-high-contrast');
-        window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark ? 'dark' : 'default', fontFamily: 'var(--vscode-font-family)' });
+        // suppressErrorRendering: on a syntax error mermaid would otherwise append its own error graphic to <body>.
+        window.mermaid.initialize({ startOnLoad: false, suppressErrorRendering: true, securityLevel: 'strict', theme: dark ? 'dark' : 'default', fontFamily: 'var(--vscode-font-family)' });
         resolve();
       };
       s.onerror = () => reject(new Error('the diagram library could not be loaded'));
@@ -109,6 +110,12 @@
       const err = document.createElement('div'); err.className = 'mermaid-err'; err.textContent = `Diagram could not be rendered: ${entry.error}`;
       src.before(err); return;
     }
+    if (entry.fixed) {
+      // The model's source had syntax errors that fixMermaid repaired: Copy, Source and the viewer use the repaired text.
+      block.setAttribute('data-src', entry.fixed);
+      src.querySelector('code').textContent = entry.fixed;
+      const note = block.querySelector('.bar span'); note.textContent = 'mermaid · syntax auto-fixed'; note.title = 'The original diagram had syntax errors (such as unquoted labels); they were repaired to draw it.';
+    }
     const box = document.createElement('div'); box.className = 'mermaid-svg'; box.innerHTML = entry.svg; box.title = 'Double-click to maximize';
     box.ondblclick = () => openViewer(entry.svg, block.getAttribute('data-src'));
     src.style.display = 'none'; src.before(box);
@@ -117,6 +124,25 @@
     const max = document.createElement('button'); max.className = 'icon-btn'; max.innerHTML = `${ICON.expand} Maximize`; max.title = 'Open full screen with pan & zoom';
     max.onclick = () => openViewer(entry.svg, block.getAttribute('data-src'));
     bar.append(toggle, max);
+  }
+  /** Removes the scratch elements mermaid leaves in <body> when a render fails. */
+  const dropScratch = (id) => { for (const x of [id, `d${id}`, `i${id}`]) { const el = document.getElementById(x); if (el && !el.closest('.mermaid-svg')) { el.remove(); } } };
+  async function tryRender(src) {
+    const id = `mmd-${++mermaidSeq}`;
+    try { return { svg: (await window.mermaid.render(id, src)).svg }; } catch (e) {
+      dropScratch(id);
+      // Keep mermaid's pointer lines ("...ITSM (Tickets" / "---^"), not just "Parse error on line 31:".
+      return { error: String((e && e.message) || e).split('\n').slice(0, 4).join('\n') };
+    }
+  }
+  /** Draws the source as written; when mermaid rejects it, retries once with the common model mistakes repaired. */
+  async function drawMermaid(src) {
+    const first = await tryRender(src);
+    if (first.svg) { return first; }
+    const fixed = window.InfraonMd.fixMermaid(src);
+    if (fixed === src) { return first; }
+    const second = await tryRender(fixed);
+    return second.svg ? { svg: second.svg, fixed } : first;
   }
   function renderMermaid(root) {
     if (!root || !root.querySelector('.mermaid-block[data-complete="1"]:not([data-rendered])')) { return; }
@@ -132,8 +158,7 @@
       if (hit && hit !== 'pending') { placeSvg(block, hit); return; }
       if (hit === 'pending') { return; }
       mermaidCache.set(src, 'pending');
-      window.mermaid.render(`mmd-${++mermaidSeq}`, src)
-        .then(({ svg }) => ({ svg }), (e) => ({ error: String((e && e.message) || e).split('\n')[0] }))
+      drawMermaid(src)
         .then((entry) => {
           mermaidCache.set(src, entry);
           document.querySelectorAll('.mermaid-block[data-complete="1"]:not([data-rendered])').forEach((b) => { if (b.getAttribute('data-src') === src) { placeSvg(b, entry); } });

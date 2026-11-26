@@ -237,8 +237,14 @@ async function jsSearch(eng: SearchEngine, o: SearchOptions, signal?: AbortSigna
   const deadline = Date.now() + (o.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   let re: RegExp;
   try { re = new RegExp(o.pattern, o.ignoreCase === false ? '' : 'i'); } catch (e: any) { throw new Error(`Invalid regex: ${e.message}`); }
-  const prefix = o.path ? `${norm(o.path).replace(/\/+$/, '')}/` : '';
-  const candidates = prioritize((await eng.index.files()).filter((f) => !NON_TEXT_RE.test(f) && (!prefix || f.startsWith(prefix)) && (!o.glob || matchesGlob(f, o.glob))), o.pattern);
+  // path may name a folder or a single file (as ripgrep allows): match the file itself too, not only "<path>/...".
+  const target = o.path ? norm(o.path).replace(/\/+$/, '') : '';
+  const under = (f: string): boolean => !target || target === '.' || f === target || f.startsWith(`${target}/`) ||
+    (process.platform === 'win32' && (f.toLowerCase() === target.toLowerCase() || f.toLowerCase().startsWith(`${target.toLowerCase()}/`)));
+  // A named file is searched even when the index is stale or skips it (gitignored), as ripgrep would.
+  const isFile = target && target !== '.' ? await fs.stat(path.join(eng.root, target)).then((s) => s.isFile(), () => false) : false;
+  const candidates = isFile ? [target]
+    : prioritize((await eng.index.files()).filter((f) => !NON_TEXT_RE.test(f) && under(f) && (!o.glob || matchesGlob(f, o.glob))), o.pattern);
   const ctxN = Math.min(o.context ?? 0, 5);
   const results: FileMatches[] = [];
   let total = 0, truncated = false, timedOut = false, next = 0;
@@ -347,7 +353,7 @@ export function formatSearch(res: SearchResult, o: SearchOptions, maxChars = 200
   const where = res.hint ? ` Biggest areas: ${res.hint}.` : '';
   if (!ranked.length) {
     if (res.timedOut) { return `Search timed out after ${Math.round(res.ms / 1000)}s before finding any match, so this is inconclusive (not "no matches").${scope}${where}`; }
-    return `No matches for /${o.pattern}/${o.glob ? ` in ${o.glob}` : ''} (${res.engine}, ${res.ms} ms).`;
+    return `No matches for /${o.pattern}/${o.path ? ` in ${o.path}` : ''}${o.glob ? ` in ${o.glob}` : ''} (${res.engine}, ${res.ms} ms).`;
   }
   const head = `Found ${res.totalMatches}${plus} match${res.totalMatches === 1 ? '' : 'es'} in ${ranked.length}${plus} file${ranked.length === 1 ? '' : 's'} (${res.engine}, ${res.ms} ms)`;
   const out: string[] = [head];

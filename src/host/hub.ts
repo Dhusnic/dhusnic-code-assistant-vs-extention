@@ -540,7 +540,7 @@ export class Hub {
       limits: () => ({ maxIterations: this.cfg.get<number>('maxIterations', 1200), maxTokens: this.cfg.get<number>('maxOutputTokens', 0) }),
       snapshot: (turn, abs) => checkpoints.snapshot(turn, abs),
       restore: (turn) => checkpoints.restore(turn),
-      selfReview: sub ? undefined : () => parseSelfReviewSetting(this.cfg.get<string>('selfReview', 'high')),
+      selfReview: sub ? undefined : () => parseSelfReviewSetting(this.cfg.get<string>('selfReview', 'medium')),
       planFirst: sub ? undefined : () => parsePlanFirstSetting(this.cfg.get<string>('planFirst', 'max')),
       diagnoseFirst: sub ? undefined : () => parseDiagnoseFirstSetting(this.cfg.get<string>('diagnoseFirst', 'auto')),
       original: (turn, abs) => checkpoints.originalIn(turn, abs),

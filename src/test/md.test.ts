@@ -109,3 +109,22 @@ test('links: plain-text info messages get clickable URLs and nothing else', () =
   assert.match(out, /\[1\] Fetch API — <a href="https:\/\/developer\.mozilla\.org\/en-US\/docs\/Web\/API\/Fetch_API"/);
   assert.match(out, /&lt;b&gt;not bold&lt;\/b&gt;/);
 });
+
+const { fixMermaid } = require(path.join(__dirname, '..', '..', 'media', 'md.js'));
+
+test('fixMermaid: quotes unquoted labels and joins labels split over lines, as models often write them', () => {
+  const src = 'graph TB\n  subgraph "API"\n    A[Django (ITSM)] -->|Push (ws)| B{{x}}\n    R[Redis<br/>agent_stream:{session_id}]\n    M[\n    <b>Modules:</b><br/>\n    • ITSM (Tickets)<br/>\n    • CMDB\n    ]\n  end\n  style A fill:#e1f5ff';
+  assert.equal(fixMermaid(src), 'graph TB\n  subgraph "API"\n    A["Django (ITSM)"] -->|"Push (ws)"| B{{"x"}}\n'
+    + '    R["Redis<br/>agent_stream:{session_id}"]\n    M["<b>Modules:</b><br/>• ITSM (Tickets)<br/>• CMDB"]\n  end\n  style A fill:#e1f5ff');
+});
+
+test('fixMermaid: leaves quoted labels, special shapes and other diagram types alone', () => {
+  assert.equal(fixMermaid('flowchart LR\n  A["ok (1)"] --> B[/in/] --> C(("c"))'), 'flowchart LR\n  A["ok (1)"] --> B[/in/] --> C(("c"))');
+  assert.equal(fixMermaid('sequenceDiagram\n  A->>B: hi (x)'), 'sequenceDiagram\n  A->>B: hi (x)');
+  assert.equal(fixMermaid('graph TD\n  A[say "hi"]'), 'graph TD\n  A["say #quot;hi#quot;"]');
+});
+
+test('fixMermaid: a subgraph titled like a node inside it gets its own id instead of becoming a cycle', () => {
+  assert.equal(fixMermaid('graph TB\n  subgraph "Testing"\n    Testing[Suite] --> API\n  end\n  subgraph "Edge Layer"\n    E\n  end'),
+    'graph TB\n  subgraph Testing_group["Testing"]\n    Testing["Suite"] --> API\n  end\n  subgraph "Edge Layer"\n    E\n  end');
+});
