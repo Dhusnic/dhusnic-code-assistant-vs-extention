@@ -4,7 +4,8 @@
  *   npm run eval -- [--tasks <dir>] [--filter <regex>] [--model <id>] [--effort low|medium|high|max] [--repeat N] [--keep]
  *                   [--history | --history-file <file>]
  *                   [--agent infraon|cline|both] [--cline <path>] [--cline-thinking <level>] [--native-sampling]
- *                   [--diagnose-first auto|off]   (the diagnose-first lock, diagnosis.ts; default off)
+ *                   [--diagnose-first auto|off]   (the diagnose-first lock, diagnosis.ts; default auto, as for users)
+ *                   [--self-review off|medium|high|always]   (the end-of-turn review, selfReview.ts; default medium, as for users)
  *
  * Environment (never prompted for):
  *   INFRAON_EVAL_BASE_URL          the gateway, e.g. https://llm.internal/v1
@@ -31,19 +32,20 @@ import { NON_STANDARD_FIELDS, resolveSampling, samplingBody } from '../core/samp
 import { Effort, isEffort } from '../core/policy';
 import { ClineConfig, clineLauncher, findCline, setupClineHome } from './cline';
 import { Meter, startMeter } from './meter';
+import { SelfReviewSetting } from '../core/selfReview';
 import { AgentKind, appendHistory, formatReport, historyEntry, runEval } from './runner';
 import { findTasksDir, loadTasks, missingToolchains } from './tasks';
 
 interface Args {
   tasks?: string; filter?: string; model?: string; effort: Effort; repeat: number; keep: boolean; history?: string;
-  agents: AgentKind[]; cline?: string; clineThinking?: string; nativeSampling: boolean; diagnoseFirst?: 'auto' | 'off';
+  agents: AgentKind[]; cline?: string; clineThinking?: string; nativeSampling: boolean; diagnoseFirst?: 'auto' | 'off'; selfReview?: SelfReviewSetting;
 }
 
 /** Marks "use the default history file" until the tasks folder is known. */
 export const DEFAULT_HISTORY = '<default>';
 
 export function parseArgs(argv: string[]): Args | string {
-  const a: Args = { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false };
+  const a: Args = { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false, selfReview: 'medium', diagnoseFirst: 'auto' };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const val = () => { const v = argv[++i]; if (v === undefined) { throw new Error(`${k} needs a value`); } return v; };
@@ -65,6 +67,7 @@ export function parseArgs(argv: string[]): Args | string {
         case '--cline': a.cline = val(); break;
         case '--cline-thinking': a.clineThinking = val(); break;
         case '--native-sampling': a.nativeSampling = true; break;
+        case '--self-review': { const v = val(); if (v !== 'off' && v !== 'medium' && v !== 'high' && v !== 'always') { return `--self-review must be off, medium, high or always (got ${v})`; } a.selfReview = v; break; }
         case '--diagnose-first': { const v = val(); if (v !== 'auto' && v !== 'off') { return `--diagnose-first must be auto or off (got ${v})`; } a.diagnoseFirst = v; break; }
         case '--help': case '-h': return 'help';
         default: return `unknown option ${k}`;
@@ -75,7 +78,8 @@ export function parseArgs(argv: string[]): Args | string {
 }
 
 const USAGE = 'Usage: npm run eval -- [--tasks <dir>] [--filter <regex>] [--model <id>] [--effort low|medium|high|max] [--repeat N] [--keep] [--history | --history-file <file>]\n'
-  + '                    [--agent infraon|cline|both] [--cline <path to cline install>] [--cline-thinking none|low|medium|high|xhigh] [--native-sampling] [--diagnose-first auto|off]';
+  + '                    [--agent infraon|cline|both] [--cline <path to cline install>] [--cline-thinking none|low|medium|high|xhigh] [--native-sampling] [--diagnose-first auto|off]\n'
+  + '                    [--self-review off|medium|high|always]';
 
 /** The extension version from the package.json above this file (out/eval or src/eval), or "unknown". */
 export function extensionVersion(start = __dirname): string {
@@ -140,12 +144,12 @@ async function main(): Promise<number> {
     ? { baseUrl: meter.url, apiKey: meter.agentKey, model, ...sampling, allowSelfSigned: false }
     : { baseUrl, apiKey, model, ...sampling, allowSelfSigned };
 
-  console.log(`Running ${tasks.length} task(s) × ${args.repeat} with ${model} (effort ${args.effort}${args.diagnoseFirst === 'auto' ? ', diagnose-first on' : ''})${comparing ? ` for ${args.agents.join(' and ')}` : ''}\n`);
+  console.log(`Running ${tasks.length} task(s) × ${args.repeat} with ${model} (effort ${args.effort}${args.diagnoseFirst === 'auto' ? ', diagnose-first on' : ''}${args.selfReview && args.selfReview !== 'off' ? `, self-review ${args.selfReview}` : ''})${comparing ? ` for ${args.agents.join(' and ')}` : ''}\n`);
   let report;
   try {
     report = await runEval({
       tasks, effort: args.effort, repeat: args.repeat, keep: args.keep, logDir, print: (l) => console.log(l),
-      llmConfig, agents: args.agents, meter, cline, diagnoseFirst: args.diagnoseFirst,
+      llmConfig, agents: args.agents, meter, cline, diagnoseFirst: args.diagnoseFirst, selfReview: args.selfReview,
     }, { llm: streamChat });
     if (meter) { report.forcedSampling = meter.forced(); }
   } finally { await meter?.close(); }

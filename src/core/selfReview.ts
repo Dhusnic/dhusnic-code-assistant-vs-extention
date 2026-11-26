@@ -15,6 +15,15 @@
  * Never fatal: a failed or empty review call only produces a one-line notice and the turn finishes normally. A user
  * cancel (the turn's signal) propagates like any other cancel. Uses the same LLM gateway and model as the main
  * conversation (getConfig), so no new outbound traffic. Sub-agents and plan mode never review.
+ *
+ * The default is "medium": review at Medium, High and Max effort, never at Low. Before it was "high", which left the
+ * effort most requests run at without a review, and the eval showed that is where turns end with existing tests green
+ * but a stated requirement missed (the first thing REVIEW_SYSTEM checks). Low effort stays fast.
+ *
+ * The reviewer sees only the diff, so it can misjudge code whose result depends on what is outside it. REVIEW_SYSTEM
+ * asks for a missed requirement only with an input whose result breaks the request, and reviewFollowUp has the agent
+ * check each item against the full code and keep code that already does what was asked, instead of rewriting it to
+ * the reviewer's wording.
  */
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -24,8 +33,8 @@ import type { AgentDeps, AgentUi, RunOptions } from './agentContracts';
 import { diffText } from './diff';
 import { estimateTokens } from './compaction';
 
-/** The infraonAssistant.selfReview setting: never, at high and max effort (the default), or at every effort. */
-export type SelfReviewSetting = 'off' | 'high' | 'always';
+/** The infraonAssistant.selfReview setting: never, from medium effort up (the default), at high and max, or at every effort. */
+export type SelfReviewSetting = 'off' | 'medium' | 'high' | 'always';
 
 /** Upper bound on the review input (requests + diff), in characters. */
 export const REVIEW_INPUT_CHARS = 24_000;
@@ -37,7 +46,7 @@ const MAX_FILE_BYTES = 1_000_000;
 export const REVIEW_SYSTEM = `You are a strict senior code reviewer. You get a user's request to a coding assistant and the diff of the changes the assistant made for it. Review ONLY those changes against the request.
 
 Check:
-1. Is every part of the request addressed? Name any part that is missing or only half done.
+1. Is every part of the request addressed? Go through the request sentence by sentence, including each "also", "while you are there" and each named function, option or return value, and name any part that is missing or only half done.
 2. Bugs and unhandled edge cases in the changed code (wrong logic, off-by-one, null/undefined, error handling, broken callers).
 3. Leftover debug code (console.log, print, debugger), commented-out code, placeholder or TODO code, stubs that do nothing.
 4. Changes unrelated to the request.
@@ -45,18 +54,20 @@ Check:
 
 Rules:
 - Report only concrete, real problems you can point to in the diff. No style preferences, no praise, no summaries, no speculation about code you cannot see.
+- Judge what the code does for the caller, not whether it uses the request's exact words. A value can be merged with defaults, normalized or handled by code outside the diff. Report a missed requirement only when you can name an input whose result breaks what the request says; if the outcome depends on code you cannot see, do not report it.
 - If there is nothing to fix, reply with exactly: LGTM
 - Otherwise reply with ONLY a short numbered list (at most 8 items), one issue per item, each starting with file:line, e.g. "1. src/app.ts:42 - the empty-list case returns undefined instead of []".`;
 
 /** Whether this end of turn gets a review: the setting allows it at this effort, files changed, and it is a main agent. */
 export function shouldSelfReview(setting: SelfReviewSetting | undefined, effort: Effort, mode: Mode, subagent: boolean, changedFiles: number): boolean {
   if (!setting || setting === 'off' || subagent || mode === 'plan' || changedFiles <= 0) { return false; }
-  return setting === 'always' || effort === 'high' || effort === 'max';
+  if (setting === 'always' || effort === 'high' || effort === 'max') { return true; }
+  return setting === 'medium' && effort === 'medium';
 }
 
 /** Reads the setting's value, falling back to the default for anything unknown. */
 export function parseSelfReviewSetting(v: unknown): SelfReviewSetting {
-  return v === 'off' || v === 'always' ? v : 'high';
+  return v === 'off' || v === 'high' || v === 'always' ? v : 'medium';
 }
 
 /** True when the reply means "nothing to fix". */
@@ -143,6 +154,19 @@ export function reviewPrompt(requests: string[], diff: string): string {
   return `## The user's request\n${req}\n\n## The changes made for it (diff against the state before the request)\n${diff}\n\nReview the changes as instructed. Reply with exactly LGTM, or a short numbered list of concrete issues with file:line.`;
 }
 
+/**
+ * The message that hands the review's findings to the main agent. The reviewer sees only the diff, so it can be wrong
+ * about code outside it: the agent checks each item against the full code before acting, and leaves code alone that
+ * already gives the requested result (the eval saw a correct "empty file gives the defaults" turned into a wrong {}).
+ */
+export function reviewFollowUp(reply: string): string {
+  return `An independent review of your changes for this request found these possible issues:\n\n${clip(reply, 4000)}\n\n`
+    + 'The reviewer saw only the diff, not the rest of the code, so check each item before acting on it: read the code around it '
+    + 'and what uses its result. Fix the items that are real problems. If the code already '
+    + 'gives the result the request asks for (for example through defaults, a caller or code outside the diff), keep it and say '
+    + 'briefly why the item does not apply. Then finish.';
+}
+
 export interface SelfReviewArgs {
   deps: AgentDeps;
   run: RunOptions;
@@ -172,11 +196,7 @@ export async function selfReview(a: SelfReviewArgs): Promise<ChatMessage | undef
     const reply = (res.content || '').trim();
     if (isLgtm(reply)) { a.ui.info('Self-review: no issues found.'); return undefined; }
     a.ui.info('Self-review found issues; asking the agent to address them.');
-    return {
-      role: 'user',
-      content: `An independent review of your changes for this request found these possible issues:\n\n${clip(reply, 4000)}\n\nFix the ones that are real problems. If an item is wrong or does not apply, say so briefly instead of changing code for it. Then finish.`,
-      display: 'Self-review found issues',
-    };
+    return { role: 'user', content: reviewFollowUp(reply), display: 'Self-review found issues' };
   } catch (e: any) {
     if (a.signal.aborted) { throw e; }
     a.ui.info(`Self-review skipped: ${e?.message ?? e}`);

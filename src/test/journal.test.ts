@@ -105,6 +105,16 @@ test('changes made before a tool runs (the user typing) are not counted as the a
   assert.ok(!ui.events.some((e) => /Changed/.test(e)));
 });
 
+test('changes elsewhere while a read-only batch runs (another chat, git, the user saving) are not the agent\'s', async () => {
+  const { agent, ran, journal, ui } = setup([call('read_file', {}), text('Here is how log management works.')]);
+  const read = (agent as any).deps.tools().find((t: Tool) => t.spec.function.name === 'read_file') as Tool;
+  read.run = async () => { for (const f of ['a.ts', 'b.ts', 'c.py']) { journal.record(path.join(ROOT, f)); } return 'x'; };
+  await agent.send('explain the flow', AUTO, ui);
+  assert.deepEqual(ran, [], 'no checks');
+  assert.ok(!ui.events.some((e) => /Changed|Self-review|Not verified/.test(e)), ui.events.join('\n'));
+  assert.deepEqual(agent.lastChanged, []);
+});
+
 test('when the model already ran every check after its last change, they do not run twice', async () => {
   const { agent, ran, ui } = setup([
     call('run_command', { command: 'codegen' }, 'c1'), call('run_command', { command: 'test-cmd' }, 'c2'), text('all good'),
