@@ -10,6 +10,8 @@ import { CodeIndex, formatCodeHits } from './codeSearch';
 import { reportNewErrors, takeBaseline } from './editDiagnostics';
 import type { SemanticRanker } from './hybridSearch';
 import { createFileOpsTools } from './fileOps';
+import { createSnippetTool } from './snippet';
+import { shellTrapNotes, withNotes } from './shellTraps';
 
 export { SKIP_DIRS, globToRegex, matchesGlob };
 
@@ -157,13 +159,26 @@ export const commandTimeoutMs = (seconds: unknown): number => {
 };
 
 export function runShell(command: string, ctx: ToolCtx, timeoutMs = 120000, cwd = ctx.root): Promise<string> {
+  const isWin = process.platform === 'win32';
+  return runProcess(isWin ? 'powershell.exe' : 'bash', isWin ? ['-NoProfile', '-NonInteractive', '-Command', command] : ['-lc', command], ctx, timeoutMs, cwd);
+}
+
+/**
+ * Runs a program without a shell and returns its combined output, clipped, ending with "[exit N]". Without `input`
+ * stdin is closed, so a program that waits for a password or a key press fails at once instead of hanging; with it,
+ * the text is written to stdin and stdin is closed (run_snippet passes its script this way).
+ */
+export function runProcess(file: string, args: string[], ctx: ToolCtx, timeoutMs: number, cwd: string, opts: { input?: string; env?: NodeJS.ProcessEnv } = {}): Promise<string> {
   return new Promise((resolve) => {
     const isWin = process.platform === 'win32';
-    // No input: a command that waits for a password or a key press fails at once instead of hanging.
-    // On POSIX the command gets its own process group so the whole tree can be stopped.
-    const p = spawn(isWin ? 'powershell.exe' : 'bash', isWin ? ['-NoProfile', '-NonInteractive', '-Command', command] : ['-lc', command], {
-      cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: !isWin,
+    // On POSIX the program gets its own process group so the whole tree can be stopped.
+    const p = spawn(file, args, {
+      cwd, stdio: [opts.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], windowsHide: true, detached: !isWin, env: opts.env,
     });
+    if (opts.input !== undefined && p.stdin) {
+      p.stdin.on('error', () => undefined); // the program may exit before reading everything
+      p.stdin.end(opts.input, 'utf8');
+    }
     let out = '', note = '', done = false;
     let grace: NodeJS.Timeout | undefined;
     const finish = (code: number | null) => {
@@ -190,8 +205,8 @@ export function runShell(command: string, ctx: ToolCtx, timeoutMs = 120000, cwd 
     const timer = setTimeout(() => stop(`\n[stopped after ${timeoutMs / 1000}s: the command and every process it started were ended. Run long tasks in the background (for example with run_in_terminal).]`), timeoutMs);
     const abort = () => stop('\n[cancelled]');
     ctx.signal.addEventListener('abort', abort, { once: true });
-    p.stdout.on('data', (d) => (out += d));
-    p.stderr.on('data', (d) => (out += d));
+    p.stdout?.on('data', (d) => (out += d));
+    p.stderr?.on('data', (d) => (out += d));
     // A child that outlives the shell can keep the pipes open, so 'exit' also ends the wait after a moment.
     p.on('exit', (code) => { if (!done) { setTimeout(() => finish(code), 1500); } });
     p.on('close', (code) => finish(code));
@@ -569,8 +584,15 @@ export function createFsTools(opts: FsToolsOptions = {}): Tool[] {
         const out = await runShell(a.command, ctx, commandTimeoutMs(a.timeout_seconds), cwd);
         indexFor(ctx.root).invalidate();
         if (!samePath(cwd, ctx.root)) { const r = rootOf(ctx, cwd); if (r) { indexFor(r.path).invalidate(); } }
-        return out;
+        // PowerShell 5.1 traps that make the output lie (UTF-16 redirects, mangled node -e quotes): say so (shellTraps.ts).
+        return withNotes(out, await shellTrapNotes(String(a.command), cwd));
       },
     },
+    withInvalidate(createSnippetTool(), (root) => indexFor(root).invalidate()),
   ];
+}
+
+/** A snippet can write files like a command can, so the search index is refreshed after it runs. */
+function withInvalidate(tool: Tool, invalidate: (root: string) => void): Tool {
+  return { ...tool, async run(a, ctx) { try { return await tool.run(a, ctx); } finally { invalidate(ctx.root); } } };
 }

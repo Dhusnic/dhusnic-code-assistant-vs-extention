@@ -445,10 +445,28 @@ function evaluateCommand(rules: PermissionRule[], command: unknown, win: boolean
   return decided(first!);
 }
 
+/**
+ * run_snippet runs an interpreter on a script, so it is judged as that command (`node -` / `python -`) under the
+ * run_command rules: a deny or ask on run_command, or on node or python, holds for snippets too, and an allow for
+ * node/python commands covers them. Rules naming run_snippet itself (or a wildcard) apply as well, deny and ask first.
+ */
+function evaluateSnippet(rules: PermissionRule[], own: PermissionRule[], q: PermissionQuery, win: boolean): PermissionDecision {
+  for (const effect of ['deny', 'ask'] as const) {
+    const hit = own.find((r) => r.effect === effect);
+    if (hit) { return decided(hit); }
+  }
+  const asCommand = rules.filter((r) => appliesTo(r, 'run_command', q.kind)).sort(bySource);
+  const d = asCommand.length ? evaluateCommand(asCommand, `${q.args?.language === 'python' ? 'python' : 'node'} -`, win) : {};
+  if (d.effect) { return d; }
+  const allow = own.find((r) => r.effect === 'allow');
+  return allow ? decided(allow) : d;
+}
+
 /** Applies the rules: deny > ask > allow across every source. No effect means the current mode decides. */
 export function evaluatePermission(rules: PermissionRule[], q: PermissionQuery): PermissionDecision {
   const platform = q.platform ?? process.platform;
   const relevant = rules.filter((r) => appliesTo(r, q.tool, q.kind)).sort(bySource);
+  if (q.tool === 'run_snippet') { return evaluateSnippet(rules, relevant, q, platform === 'win32'); }
   if (!relevant.length) { return {}; }
   if (q.tool === 'run_command') { return evaluateCommand(relevant, q.args?.command, platform === 'win32'); }
   if (q.tool === 'remote_exec') {

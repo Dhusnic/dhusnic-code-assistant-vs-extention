@@ -13,6 +13,9 @@
  *   planFirst.ts       holds the turn's first file change until the model has written a task list (once per turn)
  *   diagnosis.ts       on a bug fix, holds source changes until record_diagnosis proves the root cause; the reproduction
  *                      then becomes a check that must pass before the turn ends
+ *   snippet.ts         run_snippet, and the once-per-turn reminder to try changed source code with it before finishing
+ *   shellTraps.ts      notes on PowerShell 5.1 traps in run_command output, and the once-per-turn probe-loop note
+ *   requirements.ts    the request as a numbered checklist for the end-of-turn reminder; confirming a question's answer
  */
 import { ChatMessage, StreamResult, ToolCall, ToolSpec } from './llm';
 import { contextLimitFromError, isContextLengthError } from './modelInfo';
@@ -35,6 +38,11 @@ import { PlanFirstGate, planFirstActive, planFirstMessage } from './planFirst';
 import { DIAGNOSE_FIRST_REMINDER, DIAGNOSIS_SPEC, DIAGNOSIS_TOOL, DiagnosisState, MAX_HOLDS, evaluateDiagnosis, holdMessage, isReproductionPath, looksLikeBugReport, reproCheck, verdictMessage } from './diagnosis';
 import { CHECK_OUTPUT_CHARS, CheckCommand, DOC_FILE, NOT_RUN, checkFailureMessage, checkLabel, checkRoundsFor, checksPromptSection, digestCheckOutput, exitCodeOf, narrowCheck, narrowedLabel, sameDigest, scopeChecks } from './checks';
 import { findTestFiles } from './verify';
+import { TRY_IT_MESSAGE, changedSource } from './snippet';
+import { MANY_PROBES, PROBE_LOOP_NOTE } from './shellTraps';
+import { CHECKLIST_MESSAGE, CONFIRM_ANSWER_MESSAGE, checklistText, looksLikeQuestion, requirementList } from './requirements';
+
+const SNIPPET_TOOL = 'run_snippet';
 import {
   AGENT_TOOL, DELEGATION_TOOLS, PLAN_SPEC, PLAN_TOOL, QUESTION_SPEC, QUESTION_TOOL, SEND_SPEC, SEND_TOOL, TODO_SPEC, TODO_TOOL,
   agentToolSpec, buildSystemPrompt, queuedMessageText,
@@ -374,6 +382,11 @@ export class Agent {
     const loop = new LoopGuard();
     let reviewed = false;
     let reproNudged = false;
+    let triedNudged = false;
+    let answerNudged = false;
+    /** run_command / run_snippet calls since the last file change, and whether PROBE_LOOP_NOTE was sent this turn. */
+    let probes = 0;
+    let probeNoted = false;
     /** Holds the turn's first file change until a task list exists (planFirst.ts); the setting is read once per turn. */
     const planFirstSetting = this.deps.planFirst?.();
     const planFirstOn = (): boolean => planFirstActive(planFirstSetting, run.effort, run.mode, !!this.deps.subagent);
@@ -523,6 +536,23 @@ export class Agent {
             this.history.push({ role: 'user', content: `Before you finish: run the reproduction \`${this.diag.repro.command}\` again with run_command and confirm from its output that the bug is gone. If it is not, the diagnosis was wrong: investigate again.`, display: 'Asked to re-run the reproduction' });
             continue;
           }
+          // Source code changed and nothing called it since: existing tests passing is weak evidence (snippet.ts).
+          // With the request as a numbered checklist, so a several-part request gets every part checked (requirements.ts).
+          const request = this.turnRequest(turn);
+          const tryIt = !triedNudged && !checksUnresolved ? this.tryItNeed(run, request) : undefined;
+          if (tryIt) {
+            triedNudged = true;
+            ui.info(tryIt === 'try' ? 'Asking the agent to try the changed code with run_snippet before finishing.' : 'Asking the agent to check the request point by point before finishing.');
+            this.history.push({ role: 'user', content: tryIt === 'try' ? TRY_IT_MESSAGE + checklistText(request) : CHECKLIST_MESSAGE + checklistText(request), display: tryIt === 'try' ? 'Asked to try the change' : 'Asked to check every part of the request' });
+            continue;
+          }
+          // A question answered from a first read: once, confirm it by running the code or following each helper.
+          if (!answerNudged && this.wantsAnswerCheck(run, request)) {
+            answerNudged = true;
+            ui.info('Asking the agent to confirm its answer from the code before finishing.');
+            this.history.push({ role: 'user', content: CONFIRM_ANSWER_MESSAGE, display: 'Asked to confirm the answer' });
+            continue;
+          }
           // Once per turn that changed files: a fresh-context review of the diff; issues go back to the model (selfReview.ts).
           if (!reviewed && !checksUnresolved && shouldSelfReview(this.deps.selfReview?.(), run.effort, run.mode, !!this.deps.subagent, this.track.abs.size)) {
             reviewed = true;
@@ -585,7 +615,14 @@ export class Agent {
             if (held.has(tc.id) || refused.has(tc.id)) { this.history.push({ role: 'tool', tool_call_id: tc.id, content: results[j] }); return; }
             const loopNudge = loop.observe(tc.function.name, tc.function.arguments, results[j], this.toolFor(tc.function.name)?.kind);
             const lockNote = this.noteDiagnosisRun(tc, results[j], external);
-            this.history.push({ role: 'tool', tool_call_id: tc.id, content: withNudge(results[j] + lockNote, loopNudge, (t) => ui.info(t)) });
+            // Many commands in a row without a file change: once per turn, ask the agent to decide (shellTraps.ts).
+            let probeNote = '';
+            if (this.toolFor(tc.function.name)?.kind === 'edit' || external.length) { probes = 0; }
+            else if (tc.function.name === 'run_command' || tc.function.name === SNIPPET_TOOL) {
+              probes++;
+              if (probes === MANY_PROBES && !probeNoted) { probeNoted = true; probeNote = `\n\n${PROBE_LOOP_NOTE}`; ui.info('Asked the agent to stop probing and decide.'); }
+            }
+            this.history.push({ role: 'tool', tool_call_id: tc.id, content: withNudge(results[j] + lockNote + probeNote, loopNudge, (t) => ui.info(t)) });
             // A command that changed files (a formatter, a code generator) is a change, not a check.
             if (this.noteResult(tc.function.name, tc.function.arguments, results[j], external.length > 0)) { dirty = true; }
           });
@@ -681,6 +718,37 @@ export class Agent {
     return isAllowed(mode, tool.kind);
   }
 
+  /**
+   * Which end-of-turn reminder a turn that changed source code needs, if any: 'try' (TRY_IT_MESSAGE) when no snippet
+   * ran since its last change, 'checklist' (CHECKLIST_MESSAGE) when one did but the request has several parts. Only
+   * for a main agent outside plan mode, above low effort, with run_snippet available. Both carry the checklist.
+   */
+  private tryItNeed(run: RunOptions, request: string): 'try' | 'checklist' | undefined {
+    if (this.deps.subagent || run.mode === 'plan' || run.effort === 'low' || !this.toolFor(SNIPPET_TOOL)) { return undefined; }
+    if (!changedSource([...this.track.changed])) { return undefined; }
+    if (!this.track.verified.some((v) => v.label === SNIPPET_TOOL)) { return 'try'; }
+    // Already tried: a several-part request still gets its checklist once (a part not tried is the usual miss).
+    return requirementList(request).length >= 2 ? 'checklist' : undefined;
+  }
+
+  /**
+   * Whether a question turn should confirm its answer (CONFIRM_ANSWER_MESSAGE): a main agent outside plan mode, above
+   * low effort, with run_snippet available, on a request that reads as a question, that changed no source code and
+   * ran no command or snippet this turn.
+   */
+  private wantsAnswerCheck(run: RunOptions, request: string): boolean {
+    if (this.deps.subagent || run.mode === 'plan' || run.effort === 'low' || !this.toolFor(SNIPPET_TOOL)) { return false; }
+    if (!looksLikeQuestion(request) || changedSource([...this.track.changed])) { return false; }
+    const turnCalls = this.history.slice(this.turnStarts[this.turnStarts.length - 1]).flatMap((m) => m.tool_calls ?? []);
+    return !turnCalls.some((tc) => tc.function.name === SNIPPET_TOOL || tc.function.name === 'run_command');
+  }
+
+  /** The user's words that started this turn. */
+  private turnRequest(turn: number): string {
+    const first = this.history[this.turnStarts[turn]];
+    return first && first.role === 'user' && typeof first.content === 'string' ? first.content : '';
+  }
+
   /** Every project check already ran, and passed, after the last change. */
   private alreadyVerified(checks: CheckCommand[]): boolean {
     const passed = (cmd: string) => this.track.verified.some((v) => v.ok && v.label === checkLabel(cmd));
@@ -709,6 +777,10 @@ export class Agent {
       const label = checkLabel(args.command);
       this.track.verified = this.track.verified.filter((v) => v.label !== label);
       this.track.verified.push({ label, ok: exitCodeOf(result) === 0 });
+    } else if (name === SNIPPET_TOOL && !changedFiles) {
+      // The change was tried. A failing snippet is still evidence (it usually means the agent found something to fix).
+      this.track.verified = this.track.verified.filter((v) => v.label !== SNIPPET_TOOL);
+      this.track.verified.push({ label: SNIPPET_TOOL, ok: exitCodeOf(result) === 0 });
     } else if (name === 'get_diagnostics') {
       this.track.verified = this.track.verified.filter((v) => v.label !== 'diagnostics');
       this.track.verified.push({ label: 'diagnostics', ok: !/\[Error\]/.test(result) });

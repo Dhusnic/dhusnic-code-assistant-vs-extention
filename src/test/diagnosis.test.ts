@@ -278,7 +278,8 @@ test('the lock carries into the next turn until the bug is proven fixed, then en
 });
 
 test('a new bug report starts a fresh lock even after an accepted diagnosis', async () => {
-  const { agent } = await build([readA, runRepro(), record(), edit('E1'), text('Fixed.'), edit('E2'), text('Held.')]);
+  // 'Tried.' answers the end-of-turn reminder to try the changed a.js with run_snippet (snippet.ts).
+  const { agent } = await build([readA, runRepro(), record(), edit('E1'), text('Fixed.'), text('Tried.'), edit('E2'), text('Held.')]);
   const opts = { mode: 'auto', effort: 'medium', model: 'm' } as const;
   await agent.send('fix the bug in a.js', opts, recordingUi());
   assert.ok(!held(agent, 'E1'));
