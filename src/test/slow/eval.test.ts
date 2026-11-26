@@ -124,12 +124,12 @@ test('eval runner: a run that fixes the bug passes, with stats and a log', async
   assert.equal(r.passed, true, `${r.reason}\n${fs.readFileSync(r.logFile, 'utf8')}`);
   assert.equal(r.reason, 'passed');
   assert.deepEqual(r.filesChanged, ['src/paginate.js']);
-  assert.equal(r.llmCalls, 3);
-  assert.equal(r.promptTokens, 300);
+  assert.equal(r.llmCalls, 4, 'three scripted steps, then one more after the once-per-turn reminder to try the change');
+  assert.equal(r.promptTokens, 400);
   assert.equal(r.toolCalls.read_file, 1);
   assert.equal(r.toolCalls.write_file, 1);
   assert.ok((r.toolCalls.run_command ?? 0) >= 1, 'the automatic project checks ran');
-  assert.deepEqual(rep.summary, { tasks: 1, runs: 1, passed: 1, passRate: 1, perTask: { 'fix-off-by-one': { passed: 1, runs: 1 } } });
+  assert.deepEqual(rep.summary, { tasks: 1, runs: 1, passed: 1, passRate: 1, perTask: { 'fix-off-by-one': { passed: 1, runs: 1 } }, tokens: { prompt: 400, completion: 40, cached: 0 } });
   assert.match(fs.readFileSync(r.logFile, 'utf8'), /RESULT: PASS/);
   assert.ok(lines.some((l) => /PASS/.test(l)));
   assert.match(formatReport(rep), /Overall: 1\/1 runs passed \(100%\)/);
@@ -174,9 +174,9 @@ test('eval runner: an LLM error is recorded, and the repo is still graded', asyn
 /* ------------------------------------------------------------------ CLI arguments */
 
 test('eval CLI: arguments', () => {
-  assert.deepEqual(parseArgs([]), { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false });
+  assert.deepEqual(parseArgs([]), { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false, selfReview: 'medium', diagnoseFirst: 'auto' });
   assert.deepEqual(parseArgs(['--filter', 'rename', '--effort', 'high', '--repeat', '3', '--keep', '--model', 'qwen']),
-    { effort: 'high', repeat: 3, keep: true, filter: 'rename', model: 'qwen', agents: ['infraon'], nativeSampling: false });
+    { effort: 'high', repeat: 3, keep: true, filter: 'rename', model: 'qwen', agents: ['infraon'], nativeSampling: false, selfReview: 'medium', diagnoseFirst: 'auto' });
   assert.match(String(parseArgs(['--effort', 'huge'])), /--effort must be/);
   assert.match(String(parseArgs(['--repeat', '0'])), /--repeat must be/);
   assert.match(String(parseArgs(['--filter'])), /needs a value/);
