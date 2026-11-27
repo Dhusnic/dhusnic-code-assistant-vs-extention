@@ -25,8 +25,9 @@
  *    reproduced the bug and its confidence. The loop checks the claims it can check instead of trusting them: every
  *    evidence file must exist and have been read by this agent, each line must be in range; a reproduction command must
  *    really have been run (run_command) since the bug was reported, and a failing test must have failed (non-zero exit).
- *    Commands match in normalized form (checks.ts normalizeCommand), so a run with a trailing 2>&1 counts for the same
- *    command cited without it. A run_snippet run counts too: it is recorded as `snippet#N` (noteSnippet; the same script
+ *    Commands match in normalized form (runKey: the folder it ran in plus checks.ts normalizeCommand), so a run with a
+ *    trailing 2>&1 counts for the same command cited without it, and `node t.js` run with cwd "app" counts for
+ *    `cd app; node t.js`. A cited command that never ran is refused with the snippet#N ids to cite instead. A run_snippet run counts too: it is recorded as `snippet#N` (noteSnippet; the same script
  *    keeps its id), the model cites that id, and after the fix the reproduction check runs the same script again.
  *    Only confidence "high" unlocks; "medium" unlocks once the user has answered an ask_user_question in this bug fix;
  *    "low" never does. Gateways can flatten the nested arguments of this tool; repairDiagnosisArgs rebuilds the shape
@@ -38,6 +39,7 @@
  * command's result. Pure apart from reading evidence files: no editor access.
  */
 import * as fs from 'fs/promises';
+import * as path from 'path';
 import { fnSpec, WorkspaceRoot } from './tool';
 import type { ToolSpec } from './llm';
 import { normalizeCommand } from './checks';
@@ -253,7 +255,26 @@ export function parseDiagnosis(args: any): { diagnosis?: Diagnosis; problems: st
 }
 
 /** One run_command the agent ran during the bug fix. */
-export interface CommandRun { command: string; exit: number | undefined }
+/** A finished run_command; `cwd` is the folder it ran in when the call named one (relative to the workspace root). */
+export interface CommandRun { command: string; exit: number | undefined; cwd?: string }
+
+const CD_PREFIX = /^(?:cd|Set-Location|sl|pushd)\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*(?:;|&&)\s*(.+)$/i;
+
+/**
+ * The folder a command runs in and the command itself, so the same run matches however the folder was given: as
+ * run_command's cwd, as a leading `cd <folder>;` (or several), or not at all for the workspace root. The command part
+ * is normalized like checks.ts does (whitespace, trailing 2>&1).
+ */
+export function runKey(command: string, root: string, cwd?: string): string {
+  let dir = path.resolve(root, cwd || '.');
+  let rest = String(command ?? '').trim().replace(/\s+/g, ' ');
+  for (let m = CD_PREFIX.exec(rest); m; m = CD_PREFIX.exec(rest)) {
+    dir = path.resolve(dir, m[1] ?? m[2] ?? m[3]);
+    rest = m[4];
+  }
+  const rel = path.relative(path.resolve(root), dir).split(path.sep).join('/');
+  return `${process.platform === 'win32' ? rel.toLowerCase() : rel}|${normalizeCommand(rest)}`;
+}
 
 /** Commands compare in normalized form (checks.ts): extra spaces and a trailing 2>&1 do not make them different. */
 export { normalizeCommand };
@@ -298,12 +319,14 @@ export async function evaluateDiagnosis(args: any, env: DiagnosisEnv): Promise<V
   let repro: { command: string; failedBefore: boolean } | undefined;
   const r = diagnosis.reproduction;
   if (r.method !== 'not_possible' && r.command) {
-    const want = normalizeCommand(r.command, env.root);
-    const runs = env.runs.filter((x) => normalizeCommand(x.command, env.root) === want);
+    const want = runKey(r.command, env.root);
+    const runs = env.runs.filter((x) => runKey(x.command, env.root, x.cwd) === want);
     const last = runs[runs.length - 1];
     if (!last) {
-      const recent = env.runs.slice(-3).map((x) => `\`${x.command}\``).join(', ');
-      problems.push(`reproduction.command \`${r.command}\` was not run since the bug was reported. Run it with run_command first, then pass it here exactly as you ran it (for a run_snippet run, pass the snippet#N id from its result).${recent ? ` Recent commands: ${recent}.` : ''}`);
+      // Models often test with run_snippet and then cite an inline command they never ran: name the ids to cite instead.
+      const snippets = env.runs.filter((x) => SNIPPET_ID.test(x.command)).slice(-3).map((x) => `${x.command} (exit ${x.exit ?? 'none'})`);
+      const recent = env.runs.filter((x) => !SNIPPET_ID.test(x.command)).slice(-3).map((x) => `\`${x.command}\``).join(', ');
+      problems.push(`reproduction.command \`${r.command}\` was never run in this bug fix, so it proves nothing.${snippets.length ? ` Your run_snippet runs are recorded as ${snippets.join(', ')}: to cite one, pass its id (for example "${snippets[snippets.length - 1].split(' ')[0]}") as reproduction.command.` : ''} Otherwise run the command with run_command first, then pass it here as you ran it.${recent ? ` Recent commands: ${recent}.` : ''}`);
     } else if (last.exit === undefined) {
       problems.push(`reproduction.command \`${r.command}\` did not finish with an exit code (timed out or was stopped). Run a quicker, focused reproduction.`);
     } else if (r.method === 'failing_test' && last.exit === 0) {
@@ -410,8 +433,8 @@ export class DiagnosisState {
 
   get unlocked(): boolean { return !!this.accepted; }
 
-  noteRun(command: string, exit: number | undefined): void {
-    this.runs.push({ command, exit });
+  noteRun(command: string, exit: number | undefined, cwd?: string): void {
+    this.runs.push(cwd ? { command, exit, cwd } : { command, exit });
     if (this.runs.length > 200) { this.runs.splice(0, this.runs.length - 200); }
   }
 

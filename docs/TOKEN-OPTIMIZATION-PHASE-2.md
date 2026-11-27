@@ -96,7 +96,7 @@ About 43% less input per chat than phase 1 at 0.75, at a similar pass rate. One 
 1. **Keep phase 2 as built:** old edit arguments are always shortened (about 4% more saving, low risk), clearing is available but off.
 2. **Turn on `clearOldToolResults` for long-chat users who want lower token use** (about 20% less input). Watch for the agent forgetting earlier results; it can recall them.
 3. **Before turning clearing on by default:** run more long chats (at least 3 more per build) with the diagnosis issue fixed, so stuck chats do not hide the effect.
-4. **Fix the diagnosis check** so a reproduction command still matches when it only differs by a `cd` prefix or quoting. That is a separate change in `src/core/diagnosis.ts`.
+4. **Diagnosis check: fixed** (`runKey` in `src/core/diagnosis.ts`). The logged refusals were for commands the agent never ran: it had tested with `run_snippet`, then cited an inline `node -e …` command instead of the `snippet#N` id. The refusal now names the snippet ids with their exit codes and suggests the one to cite. The matching also now counts the folder however it was given (`cwd`, one or more `cd` prefixes, or the root), so `node t.js` run with `cwd` "app" matches `cd app; node t.js`. Not yet re-measured in long chats.
 5. **Test cheaper end-of-turn checks** (42% of steps) as their own phase, against accuracy.
 
 ## How to repeat the measurements

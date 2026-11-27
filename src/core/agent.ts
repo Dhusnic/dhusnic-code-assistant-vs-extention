@@ -1072,10 +1072,15 @@ export class Agent {
     if (!d || /^(ERROR|DENIED|BLOCKED)/.test(result)) { return ''; }
     if (tc.function.name === SNIPPET_TOOL) { return this.noteDiagnosisSnippet(d, tc, result); }
     if (tc.function.name !== 'run_command') { return ''; }
-    let command = '';
-    try { command = String(JSON.parse(tc.function.arguments || '{}').command ?? ''); } catch { return ''; }
+    let command = '', cwd: string | undefined;
+    try {
+      const a = JSON.parse(tc.function.arguments || '{}');
+      command = String(a.command ?? '');
+      cwd = typeof a.cwd === 'string' && a.cwd.trim() ? a.cwd.trim() : undefined;
+    } catch { return ''; }
     if (!command.trim()) { return ''; }
-    d.noteRun(command, exitCodeOf(result));
+    // The folder counts: `node t.js` run in "app" is the same run as `cd app; node t.js` (diagnosis.ts runKey).
+    d.noteRun(command, exitCodeOf(result), cwd);
     const source = external.map((p) => this.displayPath(p)).filter((p) => !isReproductionPath(p));
     if (d.unlocked || !source.length) { return ''; }
     return `\n\nNOTE (diagnose first): this command changed ${source.slice(0, 5).join(', ')} while source files are locked. Do not change code through commands before ${DIAGNOSIS_TOOL} is accepted; if that was not intended, undo it.`;
