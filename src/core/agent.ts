@@ -29,7 +29,7 @@ import { TODO_REMINDER_ROUNDS, TodoInput, formatTodos, todoEndReminder, todoRemi
 import { SKILL_TOOL, expandSkill, findSkill, skillLoaded, skillToolSpec } from './skills';
 import { Mode, effortParams, isAllowed, requiresApproval } from './policy';
 import { MAX_PARALLEL_TOOLS, Serializer, isReadOnlyCommand, planBatches } from './scheduler';
-import { DEFAULT_CONTEXT, DEFAULT_RATIO, SUMMARY_SYSTEM, attachWorkingState, cleanSummary, compactHistory, compactLatestTurn, dropSupersededReads, estimateTokens, pruneToolOutputs, shouldCompact, workingStateFor } from './compaction';
+import { DEFAULT_CONTEXT, DEFAULT_RATIO, OUTDATED_REWRITE_MIN_CHARS, SUMMARY_SYSTEM, attachWorkingState, cleanSummary, compactHistory, compactLatestTurn, contentChars, dropSupersededReads, estimateTokens, expandUnchangedReads, pruneToolOutputs, shouldCompact, unchangedReadNote, workingStateFor } from './compaction';
 import * as path from 'path';
 import { FileReadTracker, resolveIn } from './fstools';
 import { LoopGuard, withNudge } from './loopGuard';
@@ -210,7 +210,9 @@ export class Agent {
    * of date and trims old tool output, then (if still too large, or when `force` is set) summarizes everything before
    * the latest turn, and when the latest turn alone is still too large (or is the only one), its earlier steps too. The
    * threshold counts the whole request: messages plus the system prompt, memory and tool definitions. Earlier messages
-   * are rewritten only here, never between compactions, so the gateway's prompt prefix cache stays valid in between.
+   * are rewritten only here, so the gateway's prompt prefix cache stays valid in between. Below the threshold the
+   * only rewrite is dropping out-of-date file reads, and only when that frees OUTDATED_REWRITE_MIN_CHARS. Notes for
+   * unchanged re-reads are expanded back to full text before any rewrite (expandUnchangedReads).
    * Returns true if history changed.
    */
   async compact(opts: RunOptions, ui: AgentUi, force = false): Promise<boolean> {
@@ -218,10 +220,17 @@ export class Agent {
     const ratio = this.deps.compactRatio?.() ?? DEFAULT_RATIO;
     const overhead = this.overheadTokens();
     const over = (messages: number) => shouldCompact(messages + overhead, limit, ratio);
-    if (!force && !over(used)) { ui.usage?.(used, limit); return false; }
+    const base = expandUnchangedReads(this.history);
+    if (!force && !over(used)) {
+      const dropped = dropSupersededReads(base, 8);
+      if (contentChars(this.history) - contentChars(dropped) < OUTDATED_REWRITE_MIN_CHARS) { ui.usage?.(used, limit); return false; }
+      this.history = dropped;
+      ui.usage?.(estimateTokens(dropped), limit);
+      return true;
+    }
 
     const keep = force ? 4 : 8;
-    const pruned = pruneToolOutputs(dropSupersededReads(this.history, keep), keep);
+    const pruned = pruneToolOutputs(dropSupersededReads(base, keep), keep);
     if (!force && !over(estimateTokens(pruned))) {
       this.history = pruned;
       ui.usage?.(estimateTokens(pruned), limit);
@@ -271,7 +280,7 @@ export class Agent {
       this.history = history;
       this.turnStarts = turnStarts;
     } else {
-      this.history = attachWorkingState(pruneToolOutputs(dropSupersededReads(this.history, 2), 2, 600), state(false));
+      this.history = attachWorkingState(pruneToolOutputs(dropSupersededReads(base, 2), 2, 600), state(false));
     }
     if (failure) {
       ui.info(summarized
@@ -637,7 +646,10 @@ export class Agent {
               probes++;
               if (probes === MANY_PROBES && !probeNoted) { probeNoted = true; probeNote = `\n\n${PROBE_LOOP_NOTE}`; ui.info('Asked the agent to stop probing and decide.'); }
             }
-            this.history.push({ role: 'tool', tool_call_id: tc.id, content: withNudge(results[j] + lockNote + probeNote, loopNudge, (t) => ui.info(t)) });
+            const body = results[j] + lockNote + probeNote;
+            // A re-read that returned exactly the latest earlier copy is stored as a pointer to it (compaction.ts).
+            const stored = (tc.function.name === 'read_file' && !loopNudge && unchangedReadNote(this.history, tc.function.arguments, body)) || body;
+            this.history.push({ role: 'tool', tool_call_id: tc.id, content: withNudge(stored, loopNudge, (t) => ui.info(t)) });
             // A command that changed files (a formatter, a code generator) is a change, not a check.
             if (this.noteResult(tc.function.name, tc.function.arguments, results[j], external.length > 0)) { dirty = true; }
           });

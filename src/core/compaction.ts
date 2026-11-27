@@ -2,8 +2,13 @@
  * Keeps a conversation inside the model's context window. First old file reads that a later read of the same file
  * (covering at least the same lines) made out of date are replaced by a short marker (dropSupersededReads), then old
  * tool output is clipped (keeping its head and tail, since a command's result is usually at the end). Both rewrite
- * earlier messages, which breaks the gateway's prompt prefix cache, so they run only at compaction time, never
- * between compactions. When that is not enough, everything before the latest user
+ * earlier messages, which breaks the gateway's prompt prefix cache, so clipping runs only at compaction time. Dropping
+ * out-of-date reads also runs between compactions, but only once it frees at least OUTDATED_REWRITE_MIN_CHARS (as
+ * Cline does), so the cache is broken rarely and only for a real saving.
+ * A re-read that returns exactly what the latest earlier read of the same lines returned is stored as a short note
+ * pointing at that earlier result (unchangedReadNote) instead of a second copy. Before any rewrite, these notes are
+ * expanded back to the full text (expandUnchangedReads), so trimming or summarizing the earlier copy never leaves a
+ * note pointing at nothing. When that is not enough, everything before the latest user
  * turn is replaced by a summary written by the model. A summary loses detail the model needs to carry on, so a
  * deterministic "Working state" block is appended to it: the files changed in this session (with approximate +/- line
  * counts taken from the edit tool calls), the current task list, the last check results and the latest user request
@@ -83,6 +88,33 @@ function readRange(args: string): ReadRange | undefined {
  */
 export function dropSupersededReads(messages: ChatMessage[], keepRecent = 8): ChatMessage[] {
   const cutoff = messages.length - keepRecent;
+  const calls = readCalls(messages);
+  // Walk backwards, remembering the successful reads seen so far (all later than the current message).
+  const later: ReadRange[] = [];
+  const out = messages.slice();
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    const asked = m.role === 'tool' && m.tool_call_id ? calls.get(m.tool_call_id) : undefined;
+    // A note about an unchanged re-read holds no content of its own, so it covers nothing.
+    if (!asked || FAILED.test(m.content ?? '') || isUnchangedNote(m.content)) { continue; }
+    const r = shownRange(asked, m.content ?? '');
+    if (i < cutoff && later.some((l) => l.path === r.path && l.start <= r.start && l.end >= r.end)) {
+      out[i] = { ...m, content: `[older read of ${r.path} removed: the file was read again later]` };
+    }
+    later.push(r);
+  }
+  return out;
+}
+
+/** Dropping out-of-date reads between compactions breaks the prompt cache, so it is done only when it frees this much. */
+export const OUTDATED_REWRITE_MIN_CHARS = 64_000;
+
+const UNCHANGED_PREFIX = '[unchanged since an earlier read:';
+const UNCHANGED_REF = /\(call id ([^)\s]+)\)\]$/;
+const isUnchangedNote = (c: string | null | undefined): boolean => !!c && c.startsWith(UNCHANGED_PREFIX);
+
+/** The read_file calls in `messages`, by tool call id. */
+function readCalls(messages: ChatMessage[]): Map<string, ReadRange> {
   const calls = new Map<string, ReadRange>();
   for (const m of messages) {
     for (const c of m.role === 'assistant' ? m.tool_calls ?? [] : []) {
@@ -90,19 +122,49 @@ export function dropSupersededReads(messages: ChatMessage[], keepRecent = 8): Ch
       if (r) { calls.set(c.id, r); }
     }
   }
-  // Walk backwards, remembering the successful reads seen so far (all later than the current message).
-  const later: ReadRange[] = [];
-  const out = messages.slice();
+  return calls;
+}
+
+/** A read cut off by read_file's size limit says which lines it showed; it covers only those. */
+function shownRange(r: ReadRange, content: string): ReadRange {
+  const m = /\[showing lines (\d+)-(\d+) of \d+;/.exec(content);
+  return m ? { ...r, end: Math.min(r.end, Number(m[2])) } : r;
+}
+
+/**
+ * When the latest earlier successful read of the same file asked for the same lines and returned exactly `content`,
+ * a short note pointing at it, to store instead of a second copy. Otherwise undefined (the full result is stored).
+ */
+export function unchangedReadNote(messages: ChatMessage[], args: string, content: string): string | undefined {
+  const r = readRange(args);
+  if (!r || FAILED.test(content)) { return undefined; }
+  const calls = readCalls(messages);
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
-    const r = m.role === 'tool' && m.tool_call_id ? calls.get(m.tool_call_id) : undefined;
-    if (!r || FAILED.test(m.content ?? '')) { continue; }
-    if (i < cutoff && later.some((l) => l.path === r.path && l.start <= r.start && l.end >= r.end)) {
-      out[i] = { ...m, content: `[older read of ${r.path} removed: the file was read again later]` };
-    }
-    later.push(r);
+    const p = m.role === 'tool' && m.tool_call_id ? calls.get(m.tool_call_id) : undefined;
+    if (!p || p.path !== r.path || FAILED.test(m.content ?? '')) { continue; }
+    if (isUnchangedNote(m.content)) { continue; }
+    if (p.start !== r.start || p.end !== r.end || m.content !== content) { return undefined; }
+    const lines = r.start === 1 && r.end === Infinity ? '' : ` lines ${r.start}-${r.end === Infinity ? 'end' : r.end}`;
+    return `${UNCHANGED_PREFIX} ${r.path}${lines} is identical to the result of your earlier read_file call above, which is still in this conversation. Use that copy. (call id ${m.tool_call_id})]`;
   }
-  return out;
+  return undefined;
+}
+
+/** Replaces every unchanged-read note with the full text of the read it points at (when that is still there). */
+export function expandUnchangedReads(messages: ChatMessage[]): ChatMessage[] {
+  if (!messages.some((m) => m.role === 'tool' && isUnchangedNote(m.content))) { return messages; }
+  const byId = new Map(messages.filter((m) => m.role === 'tool' && m.tool_call_id).map((m) => [m.tool_call_id!, m.content ?? '']));
+  return messages.map((m) => {
+    const ref = m.role === 'tool' && isUnchangedNote(m.content) ? UNCHANGED_REF.exec(m.content!)?.[1] : undefined;
+    const full = ref ? byId.get(ref) : undefined;
+    return full !== undefined && !isUnchangedNote(full) ? { ...m, content: full } : m;
+  });
+}
+
+/** Characters of message content and tool-call arguments, to measure what a rewrite frees. */
+export function contentChars(messages: ChatMessage[]): number {
+  return messages.reduce((n, m) => n + (m.content?.length ?? 0) + (m.tool_calls ?? []).reduce((k, c) => k + c.function.arguments.length, 0), 0);
 }
 
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s);

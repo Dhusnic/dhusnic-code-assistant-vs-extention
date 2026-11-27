@@ -84,6 +84,24 @@ function searchScope(ctx: ToolCtx, p: unknown): { root: string; rel?: string; pr
 export const clip = (s: string, max = MAX_OUT): string =>
   (s.length > max ? `${s.slice(0, max)}\n...[truncated ${s.length - max} chars]` : s);
 
+/**
+ * Lines s..e (1-based) with line numbers, cut at a whole line once MAX_OUT is reached. A cut read ends with the lines
+ * it showed and the file's line count, so the model reads on from there instead of re-reading the start; compaction
+ * parses that note to know which lines the read covers.
+ */
+export function numberedLines(lines: string[], s: number, e: number): string {
+  let out = '';
+  let shown = s - 1;
+  for (let i = s; i <= e; i++) {
+    const line = `${i}\t${lines[i - 1]}`;
+    if (shown >= s && out.length + line.length + 1 > MAX_OUT) { break; }
+    out += (shown >= s ? '\n' : '') + line;
+    shown = i;
+  }
+  if (shown >= e) { return clip(out); }
+  return `${clip(out)}\n...[showing lines ${s}-${shown} of ${lines.length}; read the rest with start_line ${shown + 1}]`;
+}
+
 /** Lines worth keeping from the middle of long command output: they usually explain a failure. */
 const PROBLEM_LINE = /\b(error|errors|failed|failure|failing|fail|exception|traceback|panic|assert(ion)?|fatal|warning)\b|✗|✖|×|^\s*(at |File ")/i;
 
@@ -391,7 +409,7 @@ export function createFsTools(opts: FsToolsOptions = {}): Tool[] {
   return [
     {
       kind: 'read',
-      spec: fnSpec('read_file', 'Read a text file. Optional 1-based line range.',
+      spec: fnSpec('read_file', 'Read a text file. Optional 1-based line range. Several files: one read_file call each, all in the same response.',
         { path: { type: 'string' }, start_line: { type: 'number' }, end_line: { type: 'number' } }, ['path']),
       describe: (a) => `Read ${a.path}`,
       async run(a, ctx) {
@@ -399,7 +417,7 @@ export function createFsTools(opts: FsToolsOptions = {}): Tool[] {
         const lines = (await fs.readFile(abs, 'utf8')).split('\n');
         await ctx.reads?.markRead(abs);
         const s = Math.max(1, a.start_line ?? 1), e = Math.min(lines.length, a.end_line ?? lines.length);
-        return clip(lines.slice(s - 1, e).map((l, i) => `${s + i}\t${l}`).join('\n'));
+        return numberedLines(lines, s, e);
       },
     },
     {
