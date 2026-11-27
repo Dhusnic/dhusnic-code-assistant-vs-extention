@@ -5,7 +5,7 @@
 **Result:**
 - **Always on:** shortening old edit arguments saves about **4%** more input on real chats than phase 1 (5.3% in total against no changes).
 - **New setting, off by default:** `infraonAssistant.clearOldToolResults` saves about **21%** on real chats. In long-chat tests the saving was 5–20% per round (it starts only once a chat passes about 60k tokens).
-- **Accuracy:** in long chats both phase 2 variants passed about 5 points fewer than phase 1 (83% and 82% against 88%), within the variation between chats; in the one round where all builds ran side by side, phase 2 did as well. Not enough to turn clearing on for everyone yet.
+- **Accuracy: no loss.** In 5 long chats per build run side by side, phase 2 (clearing off) passed 108/125 against phase 1's 104/125 (p = 0.48). Clearing on was not part of that comparison; in earlier rounds it passed 83% against 88%, within the variation between chats.
 - **Bugs fixed on the way:** a command that prints without end could crash the extension host; the diagnose-first check left the agent stuck repeating refused diagnoses (2 of 9 long chats before the fix, 0 of 3 after).
 
 **Status:** on branch `feature/token-optimization-phase-2`.
@@ -107,6 +107,22 @@ Three more chats on the phase 2 build with the diagnosis fix (commit `27f0666`),
 
 Both phase 2 variants passed about 5 points fewer than phase 1. That is within the variation between chats (phase 1 alone ranged from 80% to 96%), and in the one round where all three builds ran side by side (round 3) phase 2 passed as many or more (21, 21 against 20). With this few chats, a small accuracy cost from phase 2 is neither shown nor ruled out. Input per chat also varies more between rounds than between builds, because gateway load and the agent's choices differ; the replay of real chats is the more reliable token measure.
 
+### Side by side, 5 chats per build (round 5)
+
+To settle the 5-point gap: 5 chats on phase 1 and 5 on phase 2 (clearing off, the shipped default), all 10 at the same time, at 0.75. Both builds have the diagnosis fix, so phase 2 is the only difference. Logs: `eval-results/long-session/2026-11-27T*-r5-*`.
+
+| | Phase 1 + fix | Phase 2 + fix (clearing off) |
+|---|---|---|
+| Passed per chat | 20, 22, 22, 19, 21 | 23, 21, 21, 20, 23 |
+| **Total passed** | **104/125 (83.2%)** | **108/125 (86.4%)** |
+| Gateway errors | 2 | 1 |
+| Stuck chats | 0 | 0 |
+| Input per chat | 52.9M (46.3–59.7M) | 60.8M (53.4–66.9M) |
+| LLM calls | 2,733 | 2,954 |
+
+- **Accuracy: no loss.** Phase 2 passed 4 more tasks. A permutation test on the per-chat pass counts gives p = 0.48, so the builds pass equally well within chance. The earlier 5-point gap was variation between chats.
+- **Tokens: the long-chat test cannot measure phase 2's saving.** Phase 2 used 15% more input (p = 0.06), but the gap opened at task 2, long before any phase 2 change applies (old edits were first shortened at task 11 or 20; clearing was off). One phase 2 chat took 50 calls on task 2 against 18–29 in the phase 1 chats, which left about 25k extra tokens of history that every later call resent. An early detour like this outweighs everything phase 2 changes. The replay of real chats (−5.3% with clearing off) remains the token measure.
+
 ### Compaction at 0.4 with clearing on
 
 | | Tasks passed | Input tokens |
@@ -118,9 +134,9 @@ About 43% less input per chat than phase 1 at 0.75, at a similar pass rate. One 
 
 ## Recommendation
 
-1. **Keep phase 2 as built:** old edit arguments are always shortened (about 4% more saving), clearing is available but off. The 5-point gap in long chats also applies to the clearing-off build, so it should be settled before release (item 3).
+1. **Phase 2 with clearing off is ready to release:** old edit arguments are always shortened (about 4% more saving), with no accuracy loss in the side-by-side test.
 2. **Turn on `clearOldToolResults` for long-chat users who want lower token use** (about 21% less input on real chats). Watch for the agent forgetting earlier results; it can recall them.
-3. **Before turning clearing on by default:** run phase 1 and phase 2 side by side in the same round, at least 5 chats each, to settle whether the 5-point gap is real. A long-chat test whose later tasks depend on earlier ones would also show whether cleared results are missed.
+3. **Before turning clearing on by default:** the same side-by-side test with clearing on (5 chats each), plus a long-chat test whose later tasks depend on earlier ones, to show whether cleared results are missed.
 4. **Diagnosis check: fixed** (`runKey` in `src/core/diagnosis.ts`). The logged refusals were for commands the agent never ran: it had tested with `run_snippet`, then cited an inline `node -e …` command instead of the `snippet#N` id. The refusal now names the snippet ids with their exit codes and suggests the one to cite. The matching also now counts the folder however it was given (`cwd`, one or more `cd` prefixes, or the root), so `node t.js` run with `cwd` "app" matches `cd app; node t.js`. In 3 long chats after the fix, none got stuck (see "After the diagnosis fix").
 5. **Test cheaper end-of-turn checks** (42% of steps) as their own phase, against accuracy.
 
