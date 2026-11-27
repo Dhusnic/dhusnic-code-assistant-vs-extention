@@ -3,9 +3,10 @@
 27 Nov 2026. Extension version 0.36.0, model `qwen3-coder-next`. Follows [phase 1](TOKEN-OPTIMIZATION-PHASE-1.md), whose four file-read changes saved about 1–2.5%.
 
 **Result:**
-- **Always on:** shortening old edit arguments saves about **4%** more input on real chats than phase 1 (5.3% in total against no changes), with no accuracy loss seen.
-- **New setting, off by default:** `infraonAssistant.clearOldToolResults` saves about **21%** on real chats and about 20% in long-chat tests. No clear accuracy loss was found, but the evidence is not strong enough to turn it on for everyone yet.
-- **Bug fixed on the way:** a command that prints without end could crash the extension host.
+- **Always on:** shortening old edit arguments saves about **4%** more input on real chats than phase 1 (5.3% in total against no changes).
+- **New setting, off by default:** `infraonAssistant.clearOldToolResults` saves about **21%** on real chats. In long-chat tests the saving was 5–20% per round (it starts only once a chat passes about 60k tokens).
+- **Accuracy:** in long chats both phase 2 variants passed about 5 points fewer than phase 1 (83% and 82% against 88%), within the variation between chats; in the one round where all builds ran side by side, phase 2 did as well. Not enough to turn clearing on for everyone yet.
+- **Bugs fixed on the way:** a command that prints without end could crash the extension host; the diagnose-first check left the agent stuck repeating refused diagnoses (2 of 9 long chats before the fix, 0 of 3 after).
 
 **Status:** on branch `feature/token-optimization-phase-2`.
 
@@ -82,6 +83,30 @@ Three rounds of runs. In each round the builds ran side by side, so gateway load
 
 **The stuck chat** (round 2, run 1, 5/25) failed for a reason unrelated to phase 2. From task 2 the agent's `record_diagnosis` calls were refused again and again, and later tasks copied that pattern from earlier in the chat. At task 2 the chat was about 27k tokens, far below the size where any phase 2 change applies, and the diagnosis check reads only the files read and the runs recorded. The rejections say the cited reproduction command "was not run since the bug was reported": the check matches the command text exactly, and this test makes the agent prefix every command with `cd <task folder>;`. The same rejections appeared in the clearing-off chat. In a normal workspace commands rarely need that prefix, but it is a weakness worth a separate fix.
 
+### After the diagnosis fix (round 4)
+
+Three more chats on the phase 2 build with the diagnosis fix (commit `27f0666`), side by side, at 0.75. Logs: `eval-results/long-session/2026-11-27T12-17-*-fix-*`.
+
+| Chat | Passed | Input | Results cleared | Edits shortened | Diagnosis accepted / refused | Repeated `record_diagnosis` |
+|---|---|---|---|---|---|---|
+| Clearing on, A | 19/25 | 62.2M | 27 (from task 15) | 56 | 11 / 13 | 0 |
+| Clearing on, B | 23/25 | 55.9M | 17 (from task 17) | 43 | 9 / 15 | 3 |
+| Clearing off | 20/25 | 61.9M | 0 | 55 | 10 / 7 | 0 |
+
+- **Diagnosis loops are gone in this sample:** no chat got stuck, against 2 of 9 chats before the fix (31 and 16 repeated calls). After each of the 9 refusals for a never-run command, the agent's next diagnosis was accepted.
+- **Refusals that remain are correct:** the agent cited a command that differs from what it ran (shortened or rewritten). A full folder path in a `cd` prefix is now matched correctly.
+- **Tokens:** clearing started late in these chats (tasks 15 and 17), so it saved little here: 59.1M per chat with clearing against 61.9M without (−5%).
+
+**All long chats at 0.75 today, leaving out the stuck chat:**
+
+| Build | Chats | Passed | Input per chat |
+|---|---|---|---|
+| Phase 1 | 3 | 66/75 (88%) | 54.2M |
+| Phase 2, clearing on | 4 | 83/100 (83%) | 49.7M |
+| Phase 2, clearing off | 2 | 41/50 (82%) | 63.6M |
+
+Both phase 2 variants passed about 5 points fewer than phase 1. That is within the variation between chats (phase 1 alone ranged from 80% to 96%), and in the one round where all three builds ran side by side (round 3) phase 2 passed as many or more (21, 21 against 20). With this few chats, a small accuracy cost from phase 2 is neither shown nor ruled out. Input per chat also varies more between rounds than between builds, because gateway load and the agent's choices differ; the replay of real chats is the more reliable token measure.
+
 ### Compaction at 0.4 with clearing on
 
 | | Tasks passed | Input tokens |
@@ -93,10 +118,10 @@ About 43% less input per chat than phase 1 at 0.75, at a similar pass rate. One 
 
 ## Recommendation
 
-1. **Keep phase 2 as built:** old edit arguments are always shortened (about 4% more saving, low risk), clearing is available but off.
-2. **Turn on `clearOldToolResults` for long-chat users who want lower token use** (about 20% less input). Watch for the agent forgetting earlier results; it can recall them.
-3. **Before turning clearing on by default:** run more long chats (at least 3 more per build) with the diagnosis issue fixed, so stuck chats do not hide the effect.
-4. **Diagnosis check: fixed** (`runKey` in `src/core/diagnosis.ts`). The logged refusals were for commands the agent never ran: it had tested with `run_snippet`, then cited an inline `node -e …` command instead of the `snippet#N` id. The refusal now names the snippet ids with their exit codes and suggests the one to cite. The matching also now counts the folder however it was given (`cwd`, one or more `cd` prefixes, or the root), so `node t.js` run with `cwd` "app" matches `cd app; node t.js`. Not yet re-measured in long chats.
+1. **Keep phase 2 as built:** old edit arguments are always shortened (about 4% more saving), clearing is available but off. The 5-point gap in long chats also applies to the clearing-off build, so it should be settled before release (item 3).
+2. **Turn on `clearOldToolResults` for long-chat users who want lower token use** (about 21% less input on real chats). Watch for the agent forgetting earlier results; it can recall them.
+3. **Before turning clearing on by default:** run phase 1 and phase 2 side by side in the same round, at least 5 chats each, to settle whether the 5-point gap is real. A long-chat test whose later tasks depend on earlier ones would also show whether cleared results are missed.
+4. **Diagnosis check: fixed** (`runKey` in `src/core/diagnosis.ts`). The logged refusals were for commands the agent never ran: it had tested with `run_snippet`, then cited an inline `node -e …` command instead of the `snippet#N` id. The refusal now names the snippet ids with their exit codes and suggests the one to cite. The matching also now counts the folder however it was given (`cwd`, one or more `cd` prefixes, or the root), so `node t.js` run with `cwd` "app" matches `cd app; node t.js`. In 3 long chats after the fix, none got stuck (see "After the diagnosis fix").
 5. **Test cheaper end-of-turn checks** (42% of steps) as their own phase, against accuracy.
 
 ## How to repeat the measurements
