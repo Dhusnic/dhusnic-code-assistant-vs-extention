@@ -197,7 +197,8 @@ export function runProcess(file: string, args: string[], ctx: ToolCtx, timeoutMs
       p.stdin.on('error', () => undefined); // the program may exit before reading everything
       p.stdin.end(opts.input, 'utf8');
     }
-    let out = '', note = '', done = false;
+    const out = new HeadTail();
+    let note = '', done = false;
     let grace: NodeJS.Timeout | undefined;
     const finish = (code: number | null) => {
       if (done) { return; }
@@ -205,7 +206,7 @@ export function runProcess(file: string, args: string[], ctx: ToolCtx, timeoutMs
       clearTimeout(timer); clearTimeout(grace);
       ctx.signal.removeEventListener('abort', abort);
       // The exit line stays outside the clipping so it is always the last line the model sees.
-      resolve(`${clipOutput(`${out}${note}`)}\n[exit ${code}]`);
+      resolve(`${clipOutput(`${out.text()}${note}`)}\n[exit ${code}]`);
     };
     // Killing only the shell would leave its children (ssh.exe, servers, watchers) running and holding the output
     // open, so the call would never return. Stop the whole tree, then stop waiting shortly after.
@@ -223,13 +224,42 @@ export function runProcess(file: string, args: string[], ctx: ToolCtx, timeoutMs
     const timer = setTimeout(() => stop(`\n[stopped after ${timeoutMs / 1000}s: the command and every process it started were ended. Run long tasks in the background (for example with run_in_terminal).]`), timeoutMs);
     const abort = () => stop('\n[cancelled]');
     ctx.signal.addEventListener('abort', abort, { once: true });
-    p.stdout?.on('data', (d) => (out += d));
-    p.stderr?.on('data', (d) => (out += d));
+    p.stdout?.on('data', (d) => out.push(String(d)));
+    p.stderr?.on('data', (d) => out.push(String(d)));
     // A child that outlives the shell can keep the pipes open, so 'exit' also ends the wait after a moment.
     p.on('exit', (code) => { if (!done) { setTimeout(() => finish(code), 1500); } });
     p.on('close', (code) => finish(code));
     p.on('error', (e) => { if (!done) { done = true; clearTimeout(timer); ctx.signal.removeEventListener('abort', abort); resolve(`ERROR: ${e.message}`); } });
   });
+}
+
+/** Characters of command output kept from the start and from the end while a command runs. */
+export const OUTPUT_KEEP_CHARS = 1_000_000;
+
+/**
+ * Command output as it streams in, keeping only the first and the last OUTPUT_KEEP_CHARS. A command that prints
+ * without end (a runaway loop) would otherwise grow one string until Node's string limit throws and the extension
+ * host crashes. The model sees at most MAX_OUT characters anyway (clipOutput), taken from the start and the end.
+ */
+export class HeadTail {
+  private head = '';
+  private tail = '';
+  private dropped = 0;
+  push(s: string): void {
+    if (this.head.length < OUTPUT_KEEP_CHARS) {
+      const room = OUTPUT_KEEP_CHARS - this.head.length;
+      this.head += s.slice(0, room);
+      s = s.slice(room);
+    }
+    if (!s) { return; }
+    this.tail += s;
+    if (this.tail.length > 2 * OUTPUT_KEEP_CHARS) { this.dropped += this.tail.length - OUTPUT_KEEP_CHARS; this.tail = this.tail.slice(-OUTPUT_KEEP_CHARS); }
+  }
+  text(): string {
+    const extra = Math.max(0, this.tail.length - OUTPUT_KEEP_CHARS);
+    const dropped = this.dropped + extra;
+    return dropped ? `${this.head}\n...[${dropped} characters of output omitted]...\n${this.tail.slice(extra)}` : this.head + this.tail;
+  }
 }
 
 /** Remembers the size and modification time of each file when the agent read it (per agent). */

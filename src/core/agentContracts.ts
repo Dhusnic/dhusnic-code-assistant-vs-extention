@@ -98,6 +98,8 @@ export interface AgentDeps {
   restore?: (turn: number) => Promise<string[]>;
   contextLimit?: () => number;
   compactRatio?: () => number;
+  /** infraonAssistant.clearOldToolResults: clear old tool results in long chats (compaction.ts). Default off. */
+  clearOldResults?: () => boolean;
   /** Internal: marks a sub-agent (no further delegation). */
   subagent?: boolean;
   /** Runs a sub-agent through the session runtime (tracked, visible, saved). Without it, sub-agents run inline, read-only. */

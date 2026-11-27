@@ -317,6 +317,12 @@
                         "description": "Fraction of the context window at which old conversation is trimmed/summarized automatically.",
                         "order": 7
                     },
+                    "infraonAssistant.clearOldToolResults": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "In long chats (over about 60k tokens), replace old tool results except the newest 20 with a short note, to save tokens. The agent can ask for a cleared result again. The chat still shows the full results.",
+                        "order": 7
+                    },
                     "infraonAssistant.modelRouting": {
                         "type": "object",
                         "default": {},

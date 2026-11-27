@@ -79,7 +79,8 @@ export function historyToUi(
   history: ChatMessage[], turnStarts: number[], describe: (name: string, args: any) => string = (n) => n,
 ): UiItem[] {
   const results = new Map<string, string>();
-  for (const m of history) { if (m.role === 'tool' && m.tool_call_id) { results.set(m.tool_call_id, m.content ?? ''); } }
+  // Shortened results and arguments show what they held before compaction shortened them (compaction.ts).
+  for (const m of history) { if (m.role === 'tool' && m.tool_call_id) { results.set(m.tool_call_id, m.original?.content ?? m.content ?? ''); } }
   const items: UiItem[] = [];
   history.forEach((m, i) => {
     if (m.role === 'user') {
@@ -94,12 +95,13 @@ export function historyToUi(
       if (m.content === SUMMARY_ACK_TEXT) { return; }
       if (m.content) { items.push({ type: 'assistant', text: m.content }); }
       for (const tc of m.tool_calls ?? []) {
+        const rawArgs = m.original?.args?.[tc.id] ?? tc.function.arguments;
         let parsed: any = {};
-        try { parsed = JSON.parse(tc.function.arguments || '{}'); } catch { /* keep {} */ }
+        try { parsed = JSON.parse(rawArgs || '{}'); } catch { /* keep {} */ }
         const result = results.get(tc.id) ?? '';
         items.push({
           type: 'tool', id: tc.id, name: tc.function.name, detail: describe(tc.function.name, parsed),
-          args: tc.function.arguments, ok: !/^(ERROR|DENIED|Cancelled)/.test(result), result: result.slice(0, 4000),
+          args: rawArgs, ok: !/^(ERROR|DENIED|Cancelled)/.test(result), result: result.slice(0, 4000),
         });
       }
     }
