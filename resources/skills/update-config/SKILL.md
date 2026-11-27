@@ -48,6 +48,7 @@ Names, types and defaults come from this extension's `package.json`; confirm the
 | `infraonAssistant.temperature` | number | Sampling temperature; only used when set explicitly. |
 | `infraonAssistant.contextWindow` | number | Context window in tokens; normally detected from the gateway. |
 | `infraonAssistant.autoCompactThreshold` | number | Fraction of the window (default 0.75) at which old conversation is trimmed or summarized. |
+| `infraonAssistant.clearOldToolResults` | boolean | In long chats, replace old tool results (all but the newest 20) with a short note to save tokens; the agent can recall them. Default off. |
 | `infraonAssistant.maxIterations` | number | Max tool-call rounds per request. |
 | `infraonAssistant.llmIdleTimeoutSeconds` | number | Ends a request when the gateway is silent this long (default 180). |
 | `infraonAssistant.modelRouting` | object | Use particular models for smaller jobs. |

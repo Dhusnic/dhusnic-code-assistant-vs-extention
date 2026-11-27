@@ -23,6 +23,11 @@ export interface ChatMessage {
   display?: string;
   /** UI-only: when the user sent this message (epoch ms). Set on messages the user typed, not on automatic ones. */
   at?: number;
+  /**
+   * Never sent to the LLM: what this message held before compaction shortened it (a tool result's text, or tool-call
+   * arguments by call id), so the UI still shows it and recall_result can hand a cleared result back.
+   */
+  original?: { content?: string; args?: Record<string, string> };
 }
 export interface ToolSpec { type: 'function'; function: { name: string; description: string; parameters: object } }
 
@@ -99,8 +104,8 @@ export function requestOptions(cfg: LlmConfig, url: URL, method: string, bodyLen
   };
 }
 
-export const stripUiFields = (messages: ChatMessage[]): Omit<ChatMessage, 'display' | 'at'>[] =>
-  messages.map(({ display: _display, at: _at, ...m }) => m);
+export const stripUiFields = (messages: ChatMessage[]): Omit<ChatMessage, 'display' | 'at' | 'original'>[] =>
+  messages.map(({ display: _display, at: _at, original: _original, ...m }) => m);
 
 export const streamChatOnce: LlmFn = (cfg, messages, tools, onToken, signal, onToolProgress, onEvent) => {
   const url = endpoint(cfg, '/chat/completions');

@@ -29,7 +29,7 @@ import { TODO_REMINDER_ROUNDS, TodoInput, formatTodos, todoEndReminder, todoRemi
 import { SKILL_TOOL, expandSkill, findSkill, skillLoaded, skillToolSpec } from './skills';
 import { Mode, effortParams, isAllowed, requiresApproval } from './policy';
 import { MAX_PARALLEL_TOOLS, Serializer, isReadOnlyCommand, planBatches } from './scheduler';
-import { DEFAULT_CONTEXT, DEFAULT_RATIO, SUMMARY_SYSTEM, attachWorkingState, cleanSummary, compactHistory, compactLatestTurn, dropSupersededReads, estimateTokens, pruneToolOutputs, shouldCompact, workingStateFor } from './compaction';
+import { DEFAULT_CONTEXT, DEFAULT_RATIO, OUTDATED_REWRITE_MIN_CHARS, RECALL_SPEC, RECALL_TOOL, SUMMARY_SYSTEM, attachWorkingState, cleanSummary, clearOldToolResults, compactHistory, compactLatestTurn, contentChars, dropSupersededReads, estimateTokens, expandUnchangedReads, hasClearedResults, pruneToolOutputs, recallResult, shortenOldEditArgs, shouldCompact, unchangedReadNote, workingStateFor } from './compaction';
 import * as path from 'path';
 import { FileReadTracker, resolveIn } from './fstools';
 import { LoopGuard, withNudge } from './loopGuard';
@@ -61,6 +61,8 @@ type Verdict = { effect: 'allow' | 'ask' | 'deny' | 'mode'; reason?: string };
 
 /** How many times a Stop hook may send the agent back to work in one turn. */
 const MAX_STOP_CONTINUES = 3;
+/** Above this many tokens of history, a new message gets a one-time note suggesting a new chat for unrelated work. */
+export const LONG_CHAT_TOKENS = 100_000;
 
 /** How many times one turn may recover from a reply cut off at the output-token limit. */
 export const MAX_CUT_OFF_RECOVERIES = 3;
@@ -190,6 +192,8 @@ export class Agent {
   private learnedLimit?: number;
   /** The user asked to compact while a turn was running: done before the turn's next model call. */
   private compactRequested = false;
+  /** The "this chat is long" note was shown (once per agent). */
+  private longChatNoted = false;
 
   /** Asks a running turn to compact at its next safe point (before the next model call), not in the middle of a step. */
   requestCompact(): void { this.compactRequested = true; }
@@ -210,7 +214,10 @@ export class Agent {
    * of date and trims old tool output, then (if still too large, or when `force` is set) summarizes everything before
    * the latest turn, and when the latest turn alone is still too large (or is the only one), its earlier steps too. The
    * threshold counts the whole request: messages plus the system prompt, memory and tool definitions. Earlier messages
-   * are rewritten only here, never between compactions, so the gateway's prompt prefix cache stays valid in between.
+   * are rewritten only here, so the gateway's prompt prefix cache stays valid in between. Below the threshold the
+   * only rewrites are the light ones (out-of-date reads, old edit arguments and, when the setting is on, old tool
+   * results), and only when together they free OUTDATED_REWRITE_MIN_CHARS. Notes for
+   * unchanged re-reads are expanded back to full text before any rewrite (expandUnchangedReads).
    * Returns true if history changed.
    */
   async compact(opts: RunOptions, ui: AgentUi, force = false): Promise<boolean> {
@@ -218,10 +225,21 @@ export class Agent {
     const ratio = this.deps.compactRatio?.() ?? DEFAULT_RATIO;
     const overhead = this.overheadTokens();
     const over = (messages: number) => shouldCompact(messages + overhead, limit, ratio);
-    if (!force && !over(used)) { ui.usage?.(used, limit); return false; }
+    const base = expandUnchangedReads(this.history);
+    const light = (h: ChatMessage[], keep: number) => {
+      const out = shortenOldEditArgs(dropSupersededReads(h, keep), keep);
+      return this.deps.clearOldResults?.() ? clearOldToolResults(out) : out;
+    };
+    if (!force && !over(used)) {
+      const lighter = light(base, 8);
+      if (contentChars(this.history) - contentChars(lighter) < OUTDATED_REWRITE_MIN_CHARS) { ui.usage?.(used, limit); return false; }
+      this.history = lighter;
+      ui.usage?.(estimateTokens(lighter), limit);
+      return true;
+    }
 
     const keep = force ? 4 : 8;
-    const pruned = pruneToolOutputs(dropSupersededReads(this.history, keep), keep);
+    const pruned = pruneToolOutputs(light(base, keep), keep);
     if (!force && !over(estimateTokens(pruned))) {
       this.history = pruned;
       ui.usage?.(estimateTokens(pruned), limit);
@@ -271,7 +289,7 @@ export class Agent {
       this.history = history;
       this.turnStarts = turnStarts;
     } else {
-      this.history = attachWorkingState(pruneToolOutputs(dropSupersededReads(this.history, 2), 2, 600), state(false));
+      this.history = attachWorkingState(pruneToolOutputs(light(base, 2), 2, 600), state(false));
     }
     if (failure) {
       ui.info(summarized
@@ -361,7 +379,9 @@ export class Agent {
     const skill = this.deps.skills ? skillToolSpec(this.deps.skills()) : undefined;
     // Offered only during a bug fix, so other requests do not pay for its definition.
     const diagnosis = this.diag && !this.deps.subagent ? [DIAGNOSIS_SPEC] : [];
-    return [...specs, TODO_SPEC, ...diagnosis, ...(skill ? [skill] : []), ...delegation, ...(mode === 'plan' ? [PLAN_SPEC] : [])];
+    // Offered only once a result was cleared, so chats that never clear one do not pay for its definition.
+    const recall = hasClearedResults(this.history) ? [RECALL_SPEC] : [];
+    return [...specs, TODO_SPEC, ...diagnosis, ...recall, ...(skill ? [skill] : []), ...delegation, ...(mode === 'plan' ? [PLAN_SPEC] : [])];
   }
 
   /** `display` is the text shown in the UI when `userText` was expanded (e.g. @file attachments). */
@@ -371,6 +391,12 @@ export class Agent {
     // The active file goes with the message, not into the system prompt: a system prompt that changes whenever the
     // user switches tabs defeats the server's prefix cache, so every request would re-process the whole conversation.
     const active = this.deps.activeFile?.();
+    // Every call resends the whole chat, so a long chat makes each new request expensive. Shown to the user only.
+    const before = estimateTokens(this.history);
+    if (!this.deps.subagent && before > LONG_CHAT_TOKENS && !this.longChatNoted) {
+      this.longChatNoted = true;
+      ui.info(`This chat is long (~${Math.round(before / 1000)}k tokens), and every request resends it. For an unrelated task, a new chat uses far fewer tokens.`);
+    }
     this.startDiagnosis(display ?? userText);
     const lockNote = this.diag && !this.diag.unlocked ? `\n\n${DIAGNOSE_FIRST_REMINDER}` : '';
     const content = `${userText}${active ? `\n\n(Active editor file: ${active})` : ''}${lockNote}`;
@@ -637,7 +663,10 @@ export class Agent {
               probes++;
               if (probes === MANY_PROBES && !probeNoted) { probeNoted = true; probeNote = `\n\n${PROBE_LOOP_NOTE}`; ui.info('Asked the agent to stop probing and decide.'); }
             }
-            this.history.push({ role: 'tool', tool_call_id: tc.id, content: withNudge(results[j] + lockNote + probeNote, loopNudge, (t) => ui.info(t)) });
+            const body = results[j] + lockNote + probeNote;
+            // A re-read that returned exactly the latest earlier copy is stored as a pointer to it (compaction.ts).
+            const stored = (tc.function.name === 'read_file' && !loopNudge && unchangedReadNote(this.history, tc.function.arguments, body)) || body;
+            this.history.push({ role: 'tool', tool_call_id: tc.id, content: withNudge(stored, loopNudge, (t) => ui.info(t)) });
             // A command that changed files (a formatter, a code generator) is a change, not a check.
             if (this.noteResult(tc.function.name, tc.function.arguments, results[j], external.length > 0)) { dirty = true; }
           });
@@ -1043,10 +1072,15 @@ export class Agent {
     if (!d || /^(ERROR|DENIED|BLOCKED)/.test(result)) { return ''; }
     if (tc.function.name === SNIPPET_TOOL) { return this.noteDiagnosisSnippet(d, tc, result); }
     if (tc.function.name !== 'run_command') { return ''; }
-    let command = '';
-    try { command = String(JSON.parse(tc.function.arguments || '{}').command ?? ''); } catch { return ''; }
+    let command = '', cwd: string | undefined;
+    try {
+      const a = JSON.parse(tc.function.arguments || '{}');
+      command = String(a.command ?? '');
+      cwd = typeof a.cwd === 'string' && a.cwd.trim() ? a.cwd.trim() : undefined;
+    } catch { return ''; }
     if (!command.trim()) { return ''; }
-    d.noteRun(command, exitCodeOf(result));
+    // The folder counts: `node t.js` run in "app" is the same run as `cd app; node t.js` (diagnosis.ts runKey).
+    d.noteRun(command, exitCodeOf(result), cwd);
     const source = external.map((p) => this.displayPath(p)).filter((p) => !isReproductionPath(p));
     if (d.unlocked || !source.length) { return ''; }
     return `\n\nNOTE (diagnose first): this command changed ${source.slice(0, 5).join(', ')} while source files are locked. Do not change code through commands before ${DIAGNOSIS_TOOL} is accepted; if that was not intended, undo it.`;
@@ -1199,6 +1233,16 @@ export class Agent {
     return finish(true, `The user approved the plan. You are now in "${decision}" mode and may edit files and run commands. First turn the plan into a task list with todo_write (one step per plan step, the first one in_progress), then implement it step by step, updating the list as you go.`);
   }
 
+  /** recall_result: hands back a tool result that compaction cleared (its text is kept in `original`). */
+  private execRecall(id: string, rawArgs: string, ui: AgentUi): string {
+    let a: any = {};
+    try { a = JSON.parse(rawArgs || '{}'); } catch { /* reported below */ }
+    ui.toolStart(id, RECALL_TOOL, 'meta', rawArgs, `Recalled an earlier tool result`);
+    const text = typeof a?.id === 'string' ? recallResult(this.history, a.id) : 'ERROR: pass the id named in the cleared result.';
+    ui.toolEnd(id, !text.startsWith('ERROR'), text.slice(0, 4000));
+    return text;
+  }
+
   protected async execTool(
     id: string, name: string, rawArgs: string, opts: RunOptions, ui: AgentUi, signal: AbortSignal, turn: number,
   ): Promise<string> {
@@ -1212,6 +1256,7 @@ export class Agent {
     if (name === DIAGNOSIS_TOOL) { return this.execDiagnosis(id, rawArgs, ui); }
     if (name === SKILL_TOOL && this.deps.skills) { return this.execSkill(id, rawArgs, ui); }
     if (name === LOAD_TOOLS) { return this.execLoadTools(id, rawArgs, ui); }
+    if (name === RECALL_TOOL) { return this.execRecall(id, rawArgs, ui); }
     const tool = this.toolFor(name);
     // A deferred tool called by name without load_tools still runs; its group is sent from now on.
     if (tool?.group) { this.loadedGroups.add(tool.group); }

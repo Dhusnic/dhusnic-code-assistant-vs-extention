@@ -7,7 +7,7 @@ import { createFsTools } from '../core/fstools';
 import { fnSpec, Tool } from '../core/tool';
 import { StreamResult } from '../core/llm';
 import {
-  DIAGNOSIS_TOOL, DiagnoseFirstSetting, DiagnosisState, MAX_CARRY_TURNS, MAX_HOLDS, evaluateDiagnosis, isReproductionPath, looksLikeBugReport, normalizeCommand, parseDiagnoseFirstSetting,
+  DIAGNOSIS_TOOL, DiagnoseFirstSetting, DiagnosisState, MAX_CARRY_TURNS, MAX_HOLDS, evaluateDiagnosis, isReproductionPath, looksLikeBugReport, normalizeCommand, parseDiagnoseFirstSetting, runKey,
 } from '../core/diagnosis';
 import { commandKey } from '../core/checks';
 import { call, fakeLlm, recordingUi, text, tmpDir } from './helpers';
@@ -70,6 +70,26 @@ test('evaluateDiagnosis: a reproduction run with a trailing 2>&1 counts for the 
   assert.equal(back.status, 'accepted');
   const other = await evaluateDiagnosis(diag({ reproduction: { method: 'failing_test', command: 'node --test test/other.test.js' } }), await env({ runs: [{ command: ran, exit: 1 }] }));
   assert.equal(other.status, 'rejected', 'a different command still does not count');
+});
+
+test('evaluateDiagnosis: the folder counts however it was given (cwd, a cd prefix, or the root)', async () => {
+  const root = (await env()).root;
+  const cite = async (command: string, runs: Array<{ command: string; exit: number; cwd?: string }>) =>
+    (await evaluateDiagnosis(diag({ reproduction: { method: 'failing_test', command } }), await env({ runs, root }))).status;
+  assert.equal(await cite('cd app; node t.js', [{ command: 'node t.js', exit: 1, cwd: 'app' }]), 'accepted', 'cwd run, cd cited');
+  assert.equal(await cite('node t.js', [{ command: 'cd app && node t.js', exit: 1 }]), 'rejected', 'another folder is another run');
+  assert.equal(await cite('cd ./app ; node   t.js', [{ command: 'Set-Location app; node t.js 2>&1', exit: 1 }]), 'accepted', 'same folder written differently');
+  assert.equal(await cite(`cd "${root}"; node t.js`, [{ command: 'node t.js', exit: 1 }]), 'accepted', 'cd to the root');
+  assert.equal(runKey('cd a; cd b; npm test', '/w'), runKey('npm test', '/w', 'a/b'), 'several cd steps');
+});
+
+test('evaluateDiagnosis: citing a command that never ran names the snippet ids to cite instead', async () => {
+  const v = await evaluateDiagnosis(diag({ reproduction: { method: 'script', command: 'node -e "require(\'./a\')"', observed: 'wrong' } }),
+    await env({ runs: [{ command: 'snippet#1', exit: 0 }, { command: 'snippet#2', exit: 1 }] }));
+  const msg = v.status === 'rejected' ? v.problems.join('\n') : '';
+  assert.match(msg, /was never run in this bug fix/);
+  assert.match(msg, /snippet#1 \(exit 0\), snippet#2 \(exit 1\)/);
+  assert.match(msg, /for example "snippet#2"/);
 });
 
 test('normalizeCommand drops trailing output plumbing only; commandKey matches runs with and without it', () => {
@@ -136,7 +156,7 @@ test('evaluateDiagnosis: rejects what it can disprove, listing every problem', a
   assert.match(missing.status === 'rejected' ? missing.problems[0] : '', /no such file/);
 
   const notRun = await evaluateDiagnosis(diag(), await env({ runs: [] }));
-  assert.match(notRun.status === 'rejected' ? notRun.problems[0] : '', /was not run since the bug was reported/);
+  assert.match(notRun.status === 'rejected' ? notRun.problems[0] : '', /was never run in this bug fix/);
 
   const passing = await evaluateDiagnosis(diag(), await env({ runs: [{ command: 'node repro.js', exit: 1 }, { command: 'node repro.js', exit: 0 }] }));
   assert.match(passing.status === 'rejected' ? passing.problems[0] : '', /passed \(exit 0\)/, 'the latest run counts');
@@ -280,7 +300,7 @@ test('a diagnosis the loop can disprove is rejected and the lock stays', async (
   await agent.send('fix the bug in a.js', { mode: 'auto', effort: 'medium', model: 'm' }, recordingUi());
   assert.match(toolResult(agent, 'D1'), /^ERROR: diagnosis not accepted/);
   assert.match(toolResult(agent, 'D1'), /have not read this file/);
-  assert.match(toolResult(agent, 'D1'), /was not run since the bug was reported/);
+  assert.match(toolResult(agent, 'D1'), /was never run in this bug fix/);
   assert.ok(held(agent, 'E1'));
   assert.match(toolResult(agent, 'E1'), /Your last record_diagnosis call was not accepted/);
   assert.equal(await read(), 'one\ntwo\nthree\n');

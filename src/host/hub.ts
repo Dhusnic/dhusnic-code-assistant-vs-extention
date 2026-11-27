@@ -548,6 +548,7 @@ export class Hub {
       original: (turn, abs) => checkpoints.originalIn(turn, abs),
       contextLimit: () => this.contextWindow(),
       compactRatio: () => this.cfg.get<number>('autoCompactThreshold', 0.75),
+      clearOldResults: () => this.cfg.get<boolean>('clearOldToolResults', false),
       activeFile: () => {
         const ed = vscode.window.activeTextEditor;
         return ed && ed.document.uri.scheme === 'file' ? path.relative(this.root, ed.document.uri.fsPath) : undefined;

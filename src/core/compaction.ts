@@ -2,8 +2,18 @@
  * Keeps a conversation inside the model's context window. First old file reads that a later read of the same file
  * (covering at least the same lines) made out of date are replaced by a short marker (dropSupersededReads), then old
  * tool output is clipped (keeping its head and tail, since a command's result is usually at the end). Both rewrite
- * earlier messages, which breaks the gateway's prompt prefix cache, so they run only at compaction time, never
- * between compactions. When that is not enough, everything before the latest user
+ * earlier messages, which breaks the gateway's prompt prefix cache, so clipping runs only at compaction time. Dropping
+ * out-of-date reads also runs between compactions, but only once it frees at least OUTDATED_REWRITE_MIN_CHARS (as
+ * Cline does), so the cache is broken rarely and only for a real saving.
+ * A re-read that returns exactly what the latest earlier read of the same lines returned is stored as a short note
+ * pointing at that earlier result (unchangedReadNote) instead of a second copy. Before any rewrite, these notes are
+ * expanded back to the full text (expandUnchangedReads), so trimming or summarizing the earlier copy never leaves a
+ * note pointing at nothing.
+ * Two more rewrites share that batching rule. Old file-edit arguments are shortened to the path and line counts
+ * (shortenOldEditArgs), since the file on disk has the result. With the clearOldToolResults setting on, once the
+ * conversation passes CLEAR_TRIGGER_TOKENS every tool result but the newest CLEAR_KEEP_RESULTS is replaced by a note
+ * with its id, and the model can ask for it again with recall_result. Both keep the full text in `original`, which
+ * is never sent to the model, so the UI still shows it. When that is not enough, everything before the latest user
  * turn is replaced by a summary written by the model. A summary loses detail the model needs to carry on, so a
  * deterministic "Working state" block is appended to it: the files changed in this session (with approximate +/- line
  * counts taken from the edit tool calls), the current task list, the last check results and the latest user request
@@ -17,7 +27,8 @@
  * Re-summarizing must not wear the earlier summary away: the summarizer gets it whole, ahead of the (clipped, tail-kept)
  * transcript, and is told to carry it forward. A summary cut off by the token cap is not accepted (see Agent.compact).
  */
-import { ChatMessage, ToolCall } from './llm';
+import { ChatMessage, ToolCall, ToolSpec } from './llm';
+import { fnSpec } from './tool';
 import { SUMMARY_PREFIX } from './sessions';
 import type { TodoInput } from './todos';
 
@@ -83,6 +94,33 @@ function readRange(args: string): ReadRange | undefined {
  */
 export function dropSupersededReads(messages: ChatMessage[], keepRecent = 8): ChatMessage[] {
   const cutoff = messages.length - keepRecent;
+  const calls = readCalls(messages);
+  // Walk backwards, remembering the successful reads seen so far (all later than the current message).
+  const later: ReadRange[] = [];
+  const out = messages.slice();
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    const asked = m.role === 'tool' && m.tool_call_id ? calls.get(m.tool_call_id) : undefined;
+    // A note about an unchanged re-read holds no content of its own, so it covers nothing.
+    if (!asked || FAILED.test(m.content ?? '') || isUnchangedNote(m.content)) { continue; }
+    const r = shownRange(asked, m.content ?? '');
+    if (i < cutoff && later.some((l) => l.path === r.path && l.start <= r.start && l.end >= r.end)) {
+      out[i] = { ...m, content: `[older read of ${r.path} removed: the file was read again later]` };
+    }
+    later.push(r);
+  }
+  return out;
+}
+
+/** Dropping out-of-date reads between compactions breaks the prompt cache, so it is done only when it frees this much. */
+export const OUTDATED_REWRITE_MIN_CHARS = 64_000;
+
+const UNCHANGED_PREFIX = '[unchanged since an earlier read:';
+const UNCHANGED_REF = /\(call id ([^)\s]+)\)\]$/;
+const isUnchangedNote = (c: string | null | undefined): boolean => !!c && c.startsWith(UNCHANGED_PREFIX);
+
+/** The read_file calls in `messages`, by tool call id. */
+function readCalls(messages: ChatMessage[]): Map<string, ReadRange> {
   const calls = new Map<string, ReadRange>();
   for (const m of messages) {
     for (const c of m.role === 'assistant' ? m.tool_calls ?? [] : []) {
@@ -90,19 +128,140 @@ export function dropSupersededReads(messages: ChatMessage[], keepRecent = 8): Ch
       if (r) { calls.set(c.id, r); }
     }
   }
-  // Walk backwards, remembering the successful reads seen so far (all later than the current message).
-  const later: ReadRange[] = [];
+  return calls;
+}
+
+/** A read cut off by read_file's size limit says which lines it showed; it covers only those. */
+function shownRange(r: ReadRange, content: string): ReadRange {
+  const m = /\[showing lines (\d+)-(\d+) of \d+;/.exec(content);
+  return m ? { ...r, end: Math.min(r.end, Number(m[2])) } : r;
+}
+
+/**
+ * When the latest earlier successful read of the same file asked for the same lines and returned exactly `content`,
+ * a short note pointing at it, to store instead of a second copy. Otherwise undefined (the full result is stored).
+ */
+export function unchangedReadNote(messages: ChatMessage[], args: string, content: string): string | undefined {
+  const r = readRange(args);
+  if (!r || FAILED.test(content)) { return undefined; }
+  const calls = readCalls(messages);
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    const p = m.role === 'tool' && m.tool_call_id ? calls.get(m.tool_call_id) : undefined;
+    if (!p || p.path !== r.path || FAILED.test(m.content ?? '')) { continue; }
+    if (isUnchangedNote(m.content)) { continue; }
+    if (p.start !== r.start || p.end !== r.end || m.content !== content) { return undefined; }
+    const lines = r.start === 1 && r.end === Infinity ? '' : ` lines ${r.start}-${r.end === Infinity ? 'end' : r.end}`;
+    return `${UNCHANGED_PREFIX} ${r.path}${lines} is identical to the result of your earlier read_file call above, which is still in this conversation. Use that copy. (call id ${m.tool_call_id})]`;
+  }
+  return undefined;
+}
+
+/** Replaces every unchanged-read note with the full text of the read it points at (when that is still there). */
+export function expandUnchangedReads(messages: ChatMessage[]): ChatMessage[] {
+  if (!messages.some((m) => m.role === 'tool' && isUnchangedNote(m.content))) { return messages; }
+  const byId = new Map(messages.filter((m) => m.role === 'tool' && m.tool_call_id).map((m) => [m.tool_call_id!, m.content ?? '']));
+  return messages.map((m) => {
+    const ref = m.role === 'tool' && isUnchangedNote(m.content) ? UNCHANGED_REF.exec(m.content!)?.[1] : undefined;
+    const full = ref ? byId.get(ref) : undefined;
+    return full !== undefined && !isUnchangedNote(full) ? { ...m, content: full } : m;
+  });
+}
+
+const EDIT_TOOLS = new Set(['write_file', 'edit_file', 'multi_edit']);
+/** Edit arguments shorter than this are kept: shortening would save next to nothing. */
+const MIN_EDIT_ARGS = 400;
+
+/**
+ * Shortens the arguments of successful file edits outside the last `keepRecent` messages to the path, the line
+ * counts and a note: the file on disk has the result, and the Working state block keeps the counts (changedFilesFrom
+ * reads them back). The full arguments stay in `original.args`, which is never sent to the model. Pure.
+ */
+export function shortenOldEditArgs(messages: ChatMessage[], keepRecent = 8): ChatMessage[] {
+  const cutoff = messages.length - keepRecent;
+  const failed = new Set(messages.filter((m) => m.role === 'tool' && FAILED.test(m.content ?? '')).map((m) => m.tool_call_id));
+  return messages.map((m, i) => {
+    if (i >= cutoff || m.role !== 'assistant' || !m.tool_calls?.some((c) => EDIT_TOOLS.has(c.function.name))) { return m; }
+    const args: Record<string, string> = { ...m.original?.args };
+    let changed = false;
+    const calls = m.tool_calls.map((c) => {
+      if (!EDIT_TOOLS.has(c.function.name) || failed.has(c.id) || c.function.arguments.length < MIN_EDIT_ARGS) { return c; }
+      const counts = editCounts(c.function.name, c.function.arguments);
+      if (!counts) { return c; }
+      changed = true;
+      args[c.id] = c.function.arguments;
+      const short = { ...counts, omitted: `${c.function.arguments.length} characters of edit content omitted to save context; the file on disk has the result` };
+      return { ...c, function: { ...c.function, arguments: JSON.stringify(short) } };
+    });
+    return changed ? { ...m, tool_calls: calls, original: { ...m.original, args } } : m;
+  });
+}
+
+/** Path and approximate line counts of one edit call, or undefined when its arguments cannot be read. */
+function editCounts(name: string, raw: string): { path: string; added: number; removed: number; rewritten?: true } | undefined {
+  let a: any;
+  try { a = JSON.parse(raw || '{}'); } catch { return undefined; }
+  if (typeof a?.path !== 'string' || !a.path) { return undefined; }
+  if (name === 'write_file') { return { path: a.path, added: lineCount(a.content), removed: 0, rewritten: true }; }
+  if (name === 'edit_file') { return { path: a.path, added: lineCount(a.new_string), removed: lineCount(a.old_string) }; }
+  if (!Array.isArray(a.edits)) { return undefined; }
+  return { path: a.path, added: a.edits.reduce((n: number, e: any) => n + lineCount(e?.new_string), 0), removed: a.edits.reduce((n: number, e: any) => n + lineCount(e?.old_string), 0) };
+}
+
+/** The tool that hands back a tool result that clearOldToolResults replaced. */
+export const RECALL_TOOL = 'recall_result';
+export const RECALL_SPEC: ToolSpec = fnSpec(RECALL_TOOL,
+  'Show again an old tool result that was cleared to save context. Pass the id named in the cleared result. Prefer re-running a read or search when the files may have changed since.',
+  { id: { type: 'string' } }, ['id']);
+
+/** Clearing starts once the conversation is this large (estimated tokens). */
+export const CLEAR_TRIGGER_TOKENS = 60_000;
+/** The newest tool results kept whole when clearing. */
+export const CLEAR_KEEP_RESULTS = 20;
+/** Results of these tools are never cleared: they are small and carry decisions, not data. */
+const NEVER_CLEAR = new Set(['todo_write', 'ask_user_question', 'record_diagnosis', 'agent', 'send_message', 'submit_plan', 'load_tools']);
+const CLEARED_PREFIX = '[old ';
+const CLEARED_MARK = ' result cleared to save context';
+
+/**
+ * When the conversation is over `triggerTokens`, replaces every tool result older than the newest `keep` with a short
+ * note naming its id (as the Claude API's clear_tool_uses does). Small results, decision-carrying tools and results
+ * already shortened are left alone. The full text moves to `original.content`, never sent to the model, where
+ * recall_result finds it. Pure.
+ */
+export function clearOldToolResults(messages: ChatMessage[], keep = CLEAR_KEEP_RESULTS, triggerTokens = CLEAR_TRIGGER_TOKENS): ChatMessage[] {
+  if (estimateTokens(messages) <= triggerTokens) { return messages; }
+  const names = new Map<string, string>();
+  for (const m of messages) { for (const c of m.role === 'assistant' ? m.tool_calls ?? [] : []) { names.set(c.id, c.function.name); } }
+  let seen = 0;
   const out = messages.slice();
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
-    const r = m.role === 'tool' && m.tool_call_id ? calls.get(m.tool_call_id) : undefined;
-    if (!r || FAILED.test(m.content ?? '')) { continue; }
-    if (i < cutoff && later.some((l) => l.path === r.path && l.start <= r.start && l.end >= r.end)) {
-      out[i] = { ...m, content: `[older read of ${r.path} removed: the file was read again later]` };
-    }
-    later.push(r);
+    if (m.role !== 'tool' || !m.tool_call_id) { continue; }
+    if (++seen <= keep) { continue; }
+    const name = names.get(m.tool_call_id) ?? 'tool';
+    const c = m.content ?? '';
+    if (NEVER_CLEAR.has(name) || c.length < 800 || isShortened(c)) { continue; }
+    out[i] = { ...m, content: `${CLEARED_PREFIX}${name}${CLEARED_MARK} (${c.length} characters). Call ${RECALL_TOOL} with id "${m.tool_call_id}" to see it again.]`, original: { ...m.original, content: c } };
   }
   return out;
+}
+
+const isShortened = (c: string): boolean => (c.startsWith(CLEARED_PREFIX) && c.includes(CLEARED_MARK)) || isUnchangedNote(c) || c.startsWith('[older read of ');
+
+/** Whether any tool result in `messages` was cleared (recall_result is offered only then). */
+export const hasClearedResults = (messages: ChatMessage[]): boolean => messages.some((m) => m.role === 'tool' && m.original?.content !== undefined);
+
+/** recall_result: the cleared text of the result with this tool call id. */
+export function recallResult(messages: ChatMessage[], id: string): string {
+  const m = messages.find((x) => x.role === 'tool' && x.tool_call_id === id);
+  if (!m) { return `ERROR: no tool result with id "${id}" is left in this conversation (it may have been summarized). Run the tool again if you need it.`; }
+  return m.original?.content ?? m.content ?? '';
+}
+
+/** Characters of message content and tool-call arguments, to measure what a rewrite frees. */
+export function contentChars(messages: ChatMessage[]): number {
+  return messages.reduce((n, m) => n + (m.content?.length ?? 0) + (m.tool_calls ?? []).reduce((k, c) => k + c.function.arguments.length, 0), 0);
 }
 
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s);
@@ -245,7 +404,9 @@ export function changedFilesFrom(history: ChatMessage[], isEdit: (tool: string) 
       let a: any;
       try { a = JSON.parse(tc.function.arguments || '{}'); } catch { continue; }
       if (typeof a?.path !== 'string' || !a.path) { continue; }
-      if (name === 'write_file') { add({ path: a.path, added: lineCount(a.content), removed: 0, rewritten: true }); }
+      // Arguments shortened by shortenOldEditArgs carry their counts.
+      if (typeof a.omitted === 'string') { add({ path: a.path, added: Number(a.added) || 0, removed: Number(a.removed) || 0, ...(a.rewritten ? { rewritten: true } : {}) }); }
+      else if (name === 'write_file') { add({ path: a.path, added: lineCount(a.content), removed: 0, rewritten: true }); }
       else if (name === 'edit_file') { add({ path: a.path, added: lineCount(a.new_string), removed: lineCount(a.old_string) }); }
       else if (name === 'multi_edit' && Array.isArray(a.edits)) {
         add({ path: a.path, added: a.edits.reduce((n: number, e: any) => n + lineCount(e?.new_string), 0), removed: a.edits.reduce((n: number, e: any) => n + lineCount(e?.old_string), 0) });

@@ -6,6 +6,7 @@
  *                   [--agent infraon|cline|both] [--cline <path>] [--cline-thinking <level>] [--native-sampling]
  *                   [--diagnose-first auto|off]   (the diagnose-first lock, diagnosis.ts; default auto, as for users)
  *                   [--self-review off|medium|high|always]   (the end-of-turn review, selfReview.ts; default medium, as for users)
+ *                   [--clear-old-results on|off]   (infraonAssistant.clearOldToolResults, compaction.ts; default off, as for users)
  *
  * Environment (never prompted for):
  *   INFRAON_EVAL_BASE_URL          the gateway, e.g. https://llm.internal/v1
@@ -38,7 +39,7 @@ import { findTasksDir, loadTasks, missingToolchains } from './tasks';
 
 interface Args {
   tasks?: string; filter?: string; model?: string; effort: Effort; repeat: number; keep: boolean; history?: string;
-  agents: AgentKind[]; cline?: string; clineThinking?: string; nativeSampling: boolean; diagnoseFirst?: 'auto' | 'off'; selfReview?: SelfReviewSetting;
+  agents: AgentKind[]; cline?: string; clineThinking?: string; nativeSampling: boolean; diagnoseFirst?: 'auto' | 'off'; selfReview?: SelfReviewSetting; clearOldResults?: boolean;
 }
 
 /** Marks "use the default history file" until the tasks folder is known. */
@@ -68,6 +69,7 @@ export function parseArgs(argv: string[]): Args | string {
         case '--cline-thinking': a.clineThinking = val(); break;
         case '--native-sampling': a.nativeSampling = true; break;
         case '--self-review': { const v = val(); if (v !== 'off' && v !== 'medium' && v !== 'high' && v !== 'always') { return `--self-review must be off, medium, high or always (got ${v})`; } a.selfReview = v; break; }
+        case '--clear-old-results': { const v = val(); if (v !== 'on' && v !== 'off') { return `--clear-old-results must be on or off (got ${v})`; } a.clearOldResults = v === 'on'; break; }
         case '--diagnose-first': { const v = val(); if (v !== 'auto' && v !== 'off') { return `--diagnose-first must be auto or off (got ${v})`; } a.diagnoseFirst = v; break; }
         case '--help': case '-h': return 'help';
         default: return `unknown option ${k}`;
@@ -79,7 +81,7 @@ export function parseArgs(argv: string[]): Args | string {
 
 const USAGE = 'Usage: npm run eval -- [--tasks <dir>] [--filter <regex>] [--model <id>] [--effort low|medium|high|max] [--repeat N] [--keep] [--history | --history-file <file>]\n'
   + '                    [--agent infraon|cline|both] [--cline <path to cline install>] [--cline-thinking none|low|medium|high|xhigh] [--native-sampling] [--diagnose-first auto|off]\n'
-  + '                    [--self-review off|medium|high|always]';
+  + '                    [--self-review off|medium|high|always] [--clear-old-results on|off]';
 
 /** The extension version from the package.json above this file (out/eval or src/eval), or "unknown". */
 export function extensionVersion(start = __dirname): string {
@@ -149,7 +151,7 @@ async function main(): Promise<number> {
   try {
     report = await runEval({
       tasks, effort: args.effort, repeat: args.repeat, keep: args.keep, logDir, print: (l) => console.log(l),
-      llmConfig, agents: args.agents, meter, cline, diagnoseFirst: args.diagnoseFirst, selfReview: args.selfReview,
+      llmConfig, agents: args.agents, meter, cline, diagnoseFirst: args.diagnoseFirst, selfReview: args.selfReview, clearOldResults: args.clearOldResults,
     }, { llm: streamChat });
     if (meter) { report.forcedSampling = meter.forced(); }
   } finally { await meter?.close(); }

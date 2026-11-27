@@ -84,6 +84,24 @@ function searchScope(ctx: ToolCtx, p: unknown): { root: string; rel?: string; pr
 export const clip = (s: string, max = MAX_OUT): string =>
   (s.length > max ? `${s.slice(0, max)}\n...[truncated ${s.length - max} chars]` : s);
 
+/**
+ * Lines s..e (1-based) with line numbers, cut at a whole line once MAX_OUT is reached. A cut read ends with the lines
+ * it showed and the file's line count, so the model reads on from there instead of re-reading the start; compaction
+ * parses that note to know which lines the read covers.
+ */
+export function numberedLines(lines: string[], s: number, e: number): string {
+  let out = '';
+  let shown = s - 1;
+  for (let i = s; i <= e; i++) {
+    const line = `${i}\t${lines[i - 1]}`;
+    if (shown >= s && out.length + line.length + 1 > MAX_OUT) { break; }
+    out += (shown >= s ? '\n' : '') + line;
+    shown = i;
+  }
+  if (shown >= e) { return clip(out); }
+  return `${clip(out)}\n...[showing lines ${s}-${shown} of ${lines.length}; read the rest with start_line ${shown + 1}]`;
+}
+
 /** Lines worth keeping from the middle of long command output: they usually explain a failure. */
 const PROBLEM_LINE = /\b(error|errors|failed|failure|failing|fail|exception|traceback|panic|assert(ion)?|fatal|warning)\b|✗|✖|×|^\s*(at |File ")/i;
 
@@ -179,7 +197,8 @@ export function runProcess(file: string, args: string[], ctx: ToolCtx, timeoutMs
       p.stdin.on('error', () => undefined); // the program may exit before reading everything
       p.stdin.end(opts.input, 'utf8');
     }
-    let out = '', note = '', done = false;
+    const out = new HeadTail();
+    let note = '', done = false;
     let grace: NodeJS.Timeout | undefined;
     const finish = (code: number | null) => {
       if (done) { return; }
@@ -187,7 +206,7 @@ export function runProcess(file: string, args: string[], ctx: ToolCtx, timeoutMs
       clearTimeout(timer); clearTimeout(grace);
       ctx.signal.removeEventListener('abort', abort);
       // The exit line stays outside the clipping so it is always the last line the model sees.
-      resolve(`${clipOutput(`${out}${note}`)}\n[exit ${code}]`);
+      resolve(`${clipOutput(`${out.text()}${note}`)}\n[exit ${code}]`);
     };
     // Killing only the shell would leave its children (ssh.exe, servers, watchers) running and holding the output
     // open, so the call would never return. Stop the whole tree, then stop waiting shortly after.
@@ -205,13 +224,42 @@ export function runProcess(file: string, args: string[], ctx: ToolCtx, timeoutMs
     const timer = setTimeout(() => stop(`\n[stopped after ${timeoutMs / 1000}s: the command and every process it started were ended. Run long tasks in the background (for example with run_in_terminal).]`), timeoutMs);
     const abort = () => stop('\n[cancelled]');
     ctx.signal.addEventListener('abort', abort, { once: true });
-    p.stdout?.on('data', (d) => (out += d));
-    p.stderr?.on('data', (d) => (out += d));
+    p.stdout?.on('data', (d) => out.push(String(d)));
+    p.stderr?.on('data', (d) => out.push(String(d)));
     // A child that outlives the shell can keep the pipes open, so 'exit' also ends the wait after a moment.
     p.on('exit', (code) => { if (!done) { setTimeout(() => finish(code), 1500); } });
     p.on('close', (code) => finish(code));
     p.on('error', (e) => { if (!done) { done = true; clearTimeout(timer); ctx.signal.removeEventListener('abort', abort); resolve(`ERROR: ${e.message}`); } });
   });
+}
+
+/** Characters of command output kept from the start and from the end while a command runs. */
+export const OUTPUT_KEEP_CHARS = 1_000_000;
+
+/**
+ * Command output as it streams in, keeping only the first and the last OUTPUT_KEEP_CHARS. A command that prints
+ * without end (a runaway loop) would otherwise grow one string until Node's string limit throws and the extension
+ * host crashes. The model sees at most MAX_OUT characters anyway (clipOutput), taken from the start and the end.
+ */
+export class HeadTail {
+  private head = '';
+  private tail = '';
+  private dropped = 0;
+  push(s: string): void {
+    if (this.head.length < OUTPUT_KEEP_CHARS) {
+      const room = OUTPUT_KEEP_CHARS - this.head.length;
+      this.head += s.slice(0, room);
+      s = s.slice(room);
+    }
+    if (!s) { return; }
+    this.tail += s;
+    if (this.tail.length > 2 * OUTPUT_KEEP_CHARS) { this.dropped += this.tail.length - OUTPUT_KEEP_CHARS; this.tail = this.tail.slice(-OUTPUT_KEEP_CHARS); }
+  }
+  text(): string {
+    const extra = Math.max(0, this.tail.length - OUTPUT_KEEP_CHARS);
+    const dropped = this.dropped + extra;
+    return dropped ? `${this.head}\n...[${dropped} characters of output omitted]...\n${this.tail.slice(extra)}` : this.head + this.tail;
+  }
 }
 
 /** Remembers the size and modification time of each file when the agent read it (per agent). */
@@ -391,7 +439,7 @@ export function createFsTools(opts: FsToolsOptions = {}): Tool[] {
   return [
     {
       kind: 'read',
-      spec: fnSpec('read_file', 'Read a text file. Optional 1-based line range.',
+      spec: fnSpec('read_file', 'Read a text file. Optional 1-based line range. Several files: one read_file call each, all in the same response.',
         { path: { type: 'string' }, start_line: { type: 'number' }, end_line: { type: 'number' } }, ['path']),
       describe: (a) => `Read ${a.path}`,
       async run(a, ctx) {
@@ -399,7 +447,7 @@ export function createFsTools(opts: FsToolsOptions = {}): Tool[] {
         const lines = (await fs.readFile(abs, 'utf8')).split('\n');
         await ctx.reads?.markRead(abs);
         const s = Math.max(1, a.start_line ?? 1), e = Math.min(lines.length, a.end_line ?? lines.length);
-        return clip(lines.slice(s - 1, e).map((l, i) => `${s + i}\t${l}`).join('\n'));
+        return numberedLines(lines, s, e);
       },
     },
     {
