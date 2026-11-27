@@ -25,8 +25,12 @@
  *    reproduced the bug and its confidence. The loop checks the claims it can check instead of trusting them: every
  *    evidence file must exist and have been read by this agent, each line must be in range; a reproduction command must
  *    really have been run (run_command) since the bug was reported, and a failing test must have failed (non-zero exit).
+ *    Commands match in normalized form (checks.ts normalizeCommand), so a run with a trailing 2>&1 counts for the same
+ *    command cited without it. A run_snippet run counts too: it is recorded as `snippet#N` (noteSnippet; the same script
+ *    keeps its id), the model cites that id, and after the fix the reproduction check runs the same script again.
  *    Only confidence "high" unlocks; "medium" unlocks once the user has answered an ask_user_question in this bug fix;
- *    "low" never does. An accepted reproduction that failed becomes a project check (reproCheck): it must pass (exit 0)
+ *    "low" never does. Gateways can flatten the nested arguments of this tool; repairDiagnosisArgs rebuilds the shape
+ *    first (checks apply to the rebuilt values). An accepted reproduction that failed becomes a project check (reproCheck): it must pass (exit 0)
  *    before the turn may end, through the same retry loop as the other checks. A script whose bug shows in its output
  *    (exit 0) cannot be judged by its exit code, so the model is asked once to run it again after its last change.
  *
@@ -36,6 +40,7 @@
 import * as fs from 'fs/promises';
 import { fnSpec, WorkspaceRoot } from './tool';
 import type { ToolSpec } from './llm';
+import { normalizeCommand } from './checks';
 import type { CheckCommand } from './checks';
 import { resolveIn } from './fstools';
 
@@ -133,9 +138,9 @@ export function isReproductionPath(p: unknown): boolean {
 export const DIAGNOSIS_SPEC: ToolSpec = fnSpec(DIAGNOSIS_TOOL,
   `Record the proven root cause of the bug you are fixing. On a bug-fix request, changes to source files stay locked until a diagnosis is accepted (test files and repro scripts can be written before). The loop checks your claims:
 - evidence: the exact places that show the cause, as file + line + what you found there. Every file must be one you read with read_file in this session, and the line must exist.
-- reproduction: how you showed the bug happens. "failing_test": a test that fails because of this bug; you must already have run it with run_command and it must have exited non-zero. "script": a small script or command whose output shows the bug; run it first and describe the wrong output in observed. "not_possible": only when the bug cannot be reproduced here (UI-only, needs production data or hardware); explain why in reason.
+- reproduction: how you showed the bug happens. "failing_test": a test that fails because of this bug; you must already have run it with run_command and it must have exited non-zero. "script": a small script or command whose output shows the bug; run it first (run_command, or run_snippet: pass the snippet#N id its result gave you as the command) and describe the wrong output in observed. "not_possible": only when the bug cannot be reproduced here (UI-only, needs production data or hardware); explain why in reason.
 - confidence: "high" only when the evidence shows the mechanism end to end and the reproduction fails for the reported reason. "medium" unlocks edits only after the user has answered an ask_user_question about what is uncertain. "low" never unlocks: keep investigating.
-Copy the reproduction command exactly as you ran it. After your fix, the loop runs that command again and it must pass.`,
+Copy the reproduction command exactly as you ran it (or the snippet#N id). After your fix, the loop runs it again and it must pass.`,
   {
     root_cause: { type: 'string', description: 'The mechanism of the bug: what goes wrong, where, and why. Not the symptom.' },
     fix_plan: { type: 'string', description: 'The smallest change that removes the root cause, and the files it touches.' },
@@ -155,7 +160,7 @@ Copy the reproduction command exactly as you ran it. After your fix, the loop ru
       type: 'object',
       properties: {
         method: { type: 'string', enum: ['failing_test', 'script', 'not_possible'] },
-        command: { type: 'string', description: 'The exact run_command command that reproduces the bug (failing_test, script).' },
+        command: { type: 'string', description: 'The exact run_command command that reproduces the bug, or the snippet#N id of a run_snippet run (failing_test, script).' },
         observed: { type: 'string', description: 'What the reproduction showed: the failure message or the wrong output.' },
         reason: { type: 'string', description: 'not_possible only: why the bug cannot be reproduced here.' },
       },
@@ -172,9 +177,47 @@ export interface Diagnosis { rootCause: string; fixPlan: string; evidence: Evide
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 
 /** Checks the shape of record_diagnosis arguments; every problem is listed at once, so one retry can fix them all. */
+/** The text after `<tag>` up to the next tag or line end, from a half-converted XML tool call. */
+const tagValue = (s: string, tag: string): string => new RegExp(`<${tag}>\\s*([^<\\n]+)`).exec(s)?.[1].trim() ?? '';
+
+/** A value sent as a JSON string, parsed; otherwise the value as it is. */
+const fromJsonText = (v: any): any => {
+  if (typeof v !== 'string' || !/^\s*[[{]/.test(v)) { return v; }
+  try { return JSON.parse(v); } catch { return v; }
+};
+
+/**
+ * Rebuilds the nested `evidence` and `reproduction` arguments. Gateways that convert a model's XML-style tool calls to
+ * JSON flatten nested objects (seen with qwen3-coder-next): the nested value arrives as JSON text, as a fragment cut at
+ * the next tag ("<item>\n<method>\nscript"), empty, or not at all, with the inner fields as top-level arguments. The
+ * model cannot see this and re-sends the same call until the turn runs out of rounds. Only the shape is repaired here;
+ * every claim is still checked.
+ */
+export function repairDiagnosisArgs(args: any): any {
+  const a: any = args && typeof args === 'object' ? { ...args } : {};
+  let evidence = fromJsonText(a.evidence);
+  if (evidence && typeof evidence === 'object' && !Array.isArray(evidence)) { evidence = [evidence]; }
+  if (!Array.isArray(evidence) && a.line !== undefined) {
+    const text = str(evidence);
+    const p = str(a.path) || tagValue(text, 'path');
+    const finding = str(a.finding || tagValue(text, 'finding')).replace(/\s*<\/\w+>[\s\S]*$/, '');
+    evidence = [{ path: p, line: a.line, finding }];
+  }
+  a.evidence = evidence;
+  let r = fromJsonText(a.reproduction);
+  if (!r || typeof r !== 'object' || !r.method) {
+    const inner = r && typeof r === 'object' ? r : {};
+    const text = typeof r === 'string' ? r : '';
+    const pick = (key: string) => inner[key] || a[key] || tagValue(text, key);
+    if (pick('method')) { r = { method: str(pick('method')), command: pick('command'), observed: pick('observed'), reason: pick('reason') }; }
+  }
+  a.reproduction = r;
+  return a;
+}
+
 export function parseDiagnosis(args: any): { diagnosis?: Diagnosis; problems: string[] } {
   const problems: string[] = [];
-  const a = args && typeof args === 'object' ? args : {};
+  const a = repairDiagnosisArgs(args);
   const rootCause = str(a.root_cause);
   if (rootCause.length < MIN_ROOT_CAUSE) { problems.push(`root_cause must explain the mechanism of the bug (what goes wrong, where and why), in at least ${MIN_ROOT_CAUSE} characters.`); }
   const fixPlan = str(a.fix_plan);
@@ -212,8 +255,8 @@ export function parseDiagnosis(args: any): { diagnosis?: Diagnosis; problems: st
 /** One run_command the agent ran during the bug fix. */
 export interface CommandRun { command: string; exit: number | undefined }
 
-/** Commands compare with whitespace collapsed, so a re-typed command with an extra space still matches. */
-export const normalizeCommand = (c: string): string => String(c ?? '').trim().replace(/\s+/g, ' ');
+/** Commands compare in normalized form (checks.ts): extra spaces and a trailing 2>&1 do not make them different. */
+export { normalizeCommand };
 
 /** What evaluateDiagnosis needs from the agent. */
 export interface DiagnosisEnv {
@@ -255,12 +298,12 @@ export async function evaluateDiagnosis(args: any, env: DiagnosisEnv): Promise<V
   let repro: { command: string; failedBefore: boolean } | undefined;
   const r = diagnosis.reproduction;
   if (r.method !== 'not_possible' && r.command) {
-    const want = normalizeCommand(r.command);
-    const runs = env.runs.filter((x) => normalizeCommand(x.command) === want);
+    const want = normalizeCommand(r.command, env.root);
+    const runs = env.runs.filter((x) => normalizeCommand(x.command, env.root) === want);
     const last = runs[runs.length - 1];
     if (!last) {
       const recent = env.runs.slice(-3).map((x) => `\`${x.command}\``).join(', ');
-      problems.push(`reproduction.command \`${r.command}\` was not run since the bug was reported. Run it with run_command first, then pass it here exactly as you ran it.${recent ? ` Recent commands: ${recent}.` : ''}`);
+      problems.push(`reproduction.command \`${r.command}\` was not run since the bug was reported. Run it with run_command first, then pass it here exactly as you ran it (for a run_snippet run, pass the snippet#N id from its result).${recent ? ` Recent commands: ${recent}.` : ''}`);
     } else if (last.exit === undefined) {
       problems.push(`reproduction.command \`${r.command}\` did not finish with an exit code (timed out or was stopped). Run a quicker, focused reproduction.`);
     } else if (r.method === 'failing_test' && last.exit === 0) {
@@ -299,9 +342,25 @@ If the fix does not work, the diagnosis was wrong: investigate again and call ${
 In your final message report: the root cause (file:line), the change, and the reproduction before and after.`;
 }
 
-/** The reproduction as a project check: it failed before the fix, so it must pass before the turn ends. */
-export function reproCheck(command: string): CheckCommand {
-  return { name: 'reproduction', command, timeoutSeconds: REPRO_TIMEOUT_SECONDS };
+/**
+ * The reproduction as a project check: it failed before the fix, so it must pass before the turn ends. A snippet
+ * reproduction (`snippet#N`) carries its script, and the check runs it again with run_snippet.
+ */
+export function reproCheck(command: string, snippet?: SnippetScript): CheckCommand {
+  return { name: 'reproduction', command, timeoutSeconds: REPRO_TIMEOUT_SECONDS, ...(snippet ? { snippet } : {}) };
+}
+
+/** A run_snippet script, as recorded for a snippet reproduction. */
+export interface SnippetScript { language: string; code: string }
+
+/** The id a run_snippet run is recorded under for the diagnosis, cited as reproduction.command. */
+export const SNIPPET_ID = /^snippet#\d+$/;
+
+/** How to run the reproduction again, for the reminder after the fix. */
+export function rerunHint(command: string): string {
+  return SNIPPET_ID.test(command)
+    ? `run the reproduction again: run_snippet with the same code you ran as \`${command}\``
+    : `run the reproduction \`${command}\` again with run_command`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -315,7 +374,7 @@ export function holdMessage(tool: string, holds: number, lastProblem?: string): 
   const last = lastProblem ? `\nYour last ${DIAGNOSIS_TOOL} call was not accepted: ${lastProblem}` : '';
   return `NOT RUN (diagnose first): ${tool} was held. This is a bug fix, and source files stay locked until you have proven the root cause.
 1. Investigate: read_file the code on the failing path and the code that calls it; find where the behaviour actually goes wrong, not just where the symptom shows.
-2. Reproduce: write a focused failing test (test files and repro* scripts can be written now) or a small script, run it with run_command and confirm it fails for the reported reason.
+2. Reproduce: write a focused failing test (test files and repro* scripts can be written now) and run it with run_command, or call the failing code with run_snippet; confirm it fails for the reported reason.
 3. Call ${DIAGNOSIS_TOOL} with the root cause, file:line evidence, the reproduction command and your confidence.
 4. Unsure about the expected behaviour or how to trigger the bug? Call ask_user_question.
 Then make this change again.${last}${ask}`;
@@ -345,11 +404,27 @@ export class DiagnosisState {
   /** Turns this lock has been carried into after the one that reported the bug. */
   carried = 0;
 
+  /** Scripts of the run_snippet runs in this bug fix, by id (snippet#1, ...); the same script keeps its id. */
+  readonly snippets = new Map<string, SnippetScript>();
+  private snippetCount = 0;
+
   get unlocked(): boolean { return !!this.accepted; }
 
   noteRun(command: string, exit: number | undefined): void {
     this.runs.push({ command, exit });
     if (this.runs.length > 200) { this.runs.splice(0, this.runs.length - 200); }
+  }
+
+  /** Records a run_snippet run as a run of its id, so it can be cited as the reproduction. Returns the id. */
+  noteSnippet(script: SnippetScript, exit: number | undefined): string {
+    let id = [...this.snippets].find(([, s]) => s.language === script.language && s.code === script.code)?.[0];
+    if (!id) {
+      id = `snippet#${++this.snippetCount}`;
+      this.snippets.set(id, { language: script.language, code: script.code });
+      if (this.snippets.size > 50) { this.snippets.delete(this.snippets.keys().next().value!); }
+    }
+    this.noteRun(id, exit);
+    return id;
   }
 
   /** Applies a verdict of record_diagnosis. A rejected or locked re-diagnosis keeps an earlier accepted one. */

@@ -37,8 +37,8 @@ import { EDIT_STAT_TOOLS } from './editStats';
 import { AgentDeps, AgentUi, ApprovalRequest, QueuedInput, RunOptions, ToolRequest } from './agentContracts';
 import { selfReview, shouldSelfReview } from './selfReview';
 import { PlanFirstGate, planFirstActive, planFirstMessage } from './planFirst';
-import { DIAGNOSE_FIRST_REMINDER, DIAGNOSIS_SPEC, DIAGNOSIS_TOOL, DiagnosisState, MAX_HOLDS, evaluateDiagnosis, holdMessage, isReproductionPath, looksLikeBugReport, reproCheck, verdictMessage } from './diagnosis';
-import { CHECK_OUTPUT_CHARS, CheckCommand, DOC_FILE, NOT_RUN, checkFailureMessage, checkLabel, checkRoundsFor, checksPromptSection, digestCheckOutput, exitCodeOf, narrowCheck, narrowedLabel, sameDigest, scopeChecks } from './checks';
+import { DIAGNOSE_FIRST_REMINDER, DIAGNOSIS_SPEC, DIAGNOSIS_TOOL, DiagnosisState, MAX_HOLDS, SNIPPET_ID, evaluateDiagnosis, holdMessage, isReproductionPath, looksLikeBugReport, reproCheck, rerunHint, verdictMessage } from './diagnosis';
+import { CHECK_OUTPUT_CHARS, CheckCommand, DOC_FILE, NOT_RUN, checkFailureMessage, checkLabel, checkRoundsFor, commandKey, checksPromptSection, digestCheckOutput, exitCodeOf, narrowCheck, narrowedLabel, sameDigest, scopeChecks } from './checks';
 import { findTestFiles } from './verify';
 import { TRY_IT_MESSAGE, changedSource } from './snippet';
 import { MANY_PROBES, PROBE_LOOP_NOTE } from './shellTraps';
@@ -548,7 +548,7 @@ export class Agent {
           // A reproduction whose bug shows only in its output: the model must run it again after its last change.
           if (!reproNudged && this.diag?.unlocked && this.diag.repro && !this.diag.repro.failedBefore && this.track.changed.size && !this.ranAfterLastChange(this.diag.repro.command)) {
             reproNudged = true;
-            this.history.push({ role: 'user', content: `Before you finish: run the reproduction \`${this.diag.repro.command}\` again with run_command and confirm from its output that the bug is gone. If it is not, the diagnosis was wrong: investigate again.`, display: 'Asked to re-run the reproduction' });
+            this.history.push({ role: 'user', content: `Before you finish: ${rerunHint(this.diag.repro.command)} and confirm from its output that the bug is gone. If it is not, the diagnosis was wrong: investigate again.`, display: 'Asked to re-run the reproduction' });
             continue;
           }
           // Source code changed and nothing called it since: existing tests passing is weak evidence (snippet.ts).
@@ -766,7 +766,7 @@ export class Agent {
 
   /** Every project check already ran, and passed, after the last change. */
   private alreadyVerified(checks: CheckCommand[]): boolean {
-    const passed = (cmd: string) => this.track.verified.some((v) => v.ok && v.label === checkLabel(cmd));
+    const passed = (cmd: string) => this.track.verified.some((v) => v.ok && v.label === commandKey(cmd, this.deps.root));
     // Only the full commands count: a run limited to related tests is never the verdict.
     return checks.length > 0 && checks.every((c) => passed(c.command));
   }
@@ -789,7 +789,7 @@ export class Agent {
       return true;
     }
     if (name === 'run_command' && typeof args.command === 'string' && !changedFiles) {
-      const label = checkLabel(args.command);
+      const label = commandKey(args.command, this.deps.root);
       this.track.verified = this.track.verified.filter((v) => v.label !== label);
       this.track.verified.push({ label, ok: exitCodeOf(result) === 0 });
     } else if (name === SNIPPET_TOOL && !changedFiles) {
@@ -835,9 +835,23 @@ export class Agent {
   private async runChecks(checks: CheckCommand[], run: RunOptions, ui: AgentUi, signal: AbortSignal, turn: number): Promise<CheckOutcome> {
     for (let i = 0; i < checks.length; i++) {
       const c = checks[i];
-      const out = await this.execTool(`check_${turn}_${i}_${Date.now().toString(36)}`, 'run_command', JSON.stringify({ command: c.command, timeout_seconds: c.timeoutSeconds }), run, ui, signal, turn);
-      // A narrowed run is no evidence for the verification summary: only the full check counts there.
-      if (!c.narrowed) { this.noteResult('run_command', JSON.stringify({ command: c.command }), out); }
+      const id = `check_${turn}_${i}_${Date.now().toString(36)}`;
+      // A snippet reproduction runs its script again, through run_snippet (approvals and rules apply the same way).
+      const out = c.snippet
+        ? await this.execTool(id, SNIPPET_TOOL, JSON.stringify({ language: c.snippet.language, code: c.snippet.code, timeout_seconds: c.timeoutSeconds }), run, ui, signal, turn)
+        : await this.execTool(id, 'run_command', JSON.stringify({ command: c.command, timeout_seconds: c.timeoutSeconds }), run, ui, signal, turn);
+      if (c.snippet) {
+        if (!NOT_RUN.test(out) && !out.startsWith('ERROR')) {
+          // It counts as the reproduction run and as trying the change with a snippet (no extra reminder needed).
+          for (const label of [commandKey(c.command, this.deps.root), SNIPPET_TOOL]) {
+            this.track.verified = this.track.verified.filter((v) => v.label !== label);
+            this.track.verified.push({ label, ok: exitCodeOf(out) === 0 });
+          }
+        }
+      } else if (!c.narrowed) {
+        // A narrowed run is no evidence for the verification summary: only the full check counts there.
+        this.noteResult('run_command', JSON.stringify({ command: c.command }), out);
+      }
       if (NOT_RUN.test(out)) { ui.info(`Project checks skipped (${c.name} was not run).`); return { status: 'skipped', index: i }; }
       if (exitCodeOf(out) !== 0) { return { status: 'failed', index: i, failed: { name: c.name, command: c.command, output: out, narrowed: !!c.narrowed } }; }
     }
@@ -1026,7 +1040,9 @@ export class Agent {
    */
   private noteDiagnosisRun(tc: ToolCall, result: string, external: string[]): string {
     const d = this.diag;
-    if (!d || tc.function.name !== 'run_command' || /^(ERROR|DENIED|BLOCKED)/.test(result)) { return ''; }
+    if (!d || /^(ERROR|DENIED|BLOCKED)/.test(result)) { return ''; }
+    if (tc.function.name === SNIPPET_TOOL) { return this.noteDiagnosisSnippet(d, tc, result); }
+    if (tc.function.name !== 'run_command') { return ''; }
     let command = '';
     try { command = String(JSON.parse(tc.function.arguments || '{}').command ?? ''); } catch { return ''; }
     if (!command.trim()) { return ''; }
@@ -1034,6 +1050,21 @@ export class Agent {
     const source = external.map((p) => this.displayPath(p)).filter((p) => !isReproductionPath(p));
     if (d.unlocked || !source.length) { return ''; }
     return `\n\nNOTE (diagnose first): this command changed ${source.slice(0, 5).join(', ')} while source files are locked. Do not change code through commands before ${DIAGNOSIS_TOOL} is accepted; if that was not intended, undo it.`;
+  }
+
+  /**
+   * A run_snippet run during a bug fix: recorded as `snippet#N` so the model can cite it as its reproduction, and as
+   * a run of that id for "ran after the last change". While the lock is on, the result tells the model the id.
+   */
+  private noteDiagnosisSnippet(d: DiagnosisState, tc: ToolCall, result: string): string {
+    let args: any = {};
+    try { args = JSON.parse(tc.function.arguments || '{}'); } catch { return ''; }
+    if (typeof args.code !== 'string' || !args.code.trim()) { return ''; }
+    const id = d.noteSnippet({ language: args.language === 'python' ? 'python' : 'node', code: args.code }, exitCodeOf(result));
+    const label = commandKey(id, this.deps.root);
+    this.track.verified = this.track.verified.filter((v) => v.label !== label);
+    this.track.verified.push({ label, ok: exitCodeOf(result) === 0 });
+    return d.unlocked ? '' : `\n\n(diagnose first) This run is recorded as \`${id}\`. If it shows the bug, pass "${id}" as reproduction.command to ${DIAGNOSIS_TOOL}.`;
   }
 
   /** record_diagnosis: checks the diagnosis against this session and unlocks source changes when it holds up. */
@@ -1055,12 +1086,18 @@ export class Agent {
   /** The reproduction as a check, while it failed before the fix: it must pass now. */
   private reproToRun(): CheckCommand | undefined {
     const d = this.diag;
-    return d?.unlocked && d.repro?.failedBefore && !this.deps.subagent ? reproCheck(d.repro.command) : undefined;
+    if (!d?.unlocked || !d.repro?.failedBefore || this.deps.subagent) { return undefined; }
+    // A snippet reproduction re-runs its script; one whose script is no longer known cannot be re-run as a check.
+    if (SNIPPET_ID.test(d.repro.command)) {
+      const script = d.snippets.get(d.repro.command);
+      return script ? reproCheck(d.repro.command, script) : undefined;
+    }
+    return reproCheck(d.repro.command);
   }
 
   /** Whether this command ran (and, with mustPass, passed) after the latest change: every change resets the evidence. */
   private ranAfterLastChange(command: string, mustPass = false): boolean {
-    return this.track.verified.some((v) => v.label === checkLabel(command) && (!mustPass || v.ok));
+    return this.track.verified.some((v) => v.label === commandKey(command, this.deps.root) && (!mustPass || v.ok));
   }
 
   /** End of a turn: the bug is shown fixed when its reproduction ran (and, if it failed before, passed) after the last change. */

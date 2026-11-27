@@ -35,6 +35,8 @@ export interface CheckCommand {
   related?: RelatedTests;
   /** Set on a narrowed copy (narrowCheck): the full check it stands in for, and how many files it was given. */
   narrowed?: { full: CheckCommand; files: number };
+  /** A snippet reproduction (diagnosis.ts): run this script with run_snippet instead of `command`, which is its id. */
+  snippet?: { language: string; code: string };
 }
 
 /** Documentation, images and similar: changing only these needs no build or test run. */
@@ -204,3 +206,36 @@ export const NOT_RUN = /^(DENIED|BLOCKED)/;
 
 /** How a command appears in the verification summary. */
 export const checkLabel = (command: string): string => (command.length > 60 ? `${command.slice(0, 57)}...` : command);
+
+/**
+ * A command in the form two runs of "the same command" share: whitespace collapsed, and output plumbing at the end
+ * dropped (stderr merged into stdout with 2>&1 or *>&1, a trailing ";"). Models add or leave out that plumbing
+ * between running a reproduction and citing it, and an exact match then rejected a reproduction that really ran (the
+ * eval saw record_diagnosis refused until the turn ran out of rounds). What runs, its arguments and its exit code are
+ * the same with or without it. With `root`, a leading `cd <root>` (then `;` or `&&`) is dropped too: run_command
+ * already starts in the workspace root, so it changes nothing. A cd into any other folder stays.
+ */
+export function normalizeCommand(command: string, root?: string): string {
+  let s = String(command ?? '').trim().replace(/\s+/g, ' ');
+  if (root) {
+    const m = /^(?:cd|Set-Location|sl|pushd)\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*(?:;|&&)\s*(.+)$/i.exec(s);
+    const target = m ? (m[1] ?? m[2] ?? m[3]) : undefined;
+    if (m && target && samePlace(target, root)) { s = m[4]; }
+  }
+  for (;;) {
+    const t = s.replace(/\s*(?:2>&1|\*>&1|2>\s*&1)$/, '').replace(/\s*;$/, '').trim();
+    if (t === s) { return s; }
+    s = t;
+  }
+}
+
+/** Whether a cd target is the workspace root (same absolute path; case-insensitive on Windows, trailing slash ignored). */
+function samePlace(target: string, root: string): boolean {
+  if (target === '.' || target === './' || target === '.\\') { return true; }
+  if (!path.isAbsolute(target)) { return false; }
+  const a = path.resolve(target), b = path.resolve(root);
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+/** The key a finished command is remembered by, so a later "did this run?" matches it with or without plumbing. */
+export const commandKey = (command: string, root?: string): string => checkLabel(normalizeCommand(command, root));
