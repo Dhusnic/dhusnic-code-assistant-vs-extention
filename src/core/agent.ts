@@ -29,7 +29,7 @@ import { TODO_REMINDER_ROUNDS, TodoInput, formatTodos, todoEndReminder, todoRemi
 import { SKILL_TOOL, expandSkill, findSkill, skillLoaded, skillToolSpec } from './skills';
 import { Mode, effortParams, isAllowed, requiresApproval } from './policy';
 import { MAX_PARALLEL_TOOLS, Serializer, isReadOnlyCommand, planBatches } from './scheduler';
-import { DEFAULT_CONTEXT, DEFAULT_RATIO, OUTDATED_REWRITE_MIN_CHARS, RECALL_SPEC, RECALL_TOOL, SUMMARY_SYSTEM, attachWorkingState, cleanSummary, clearOldToolResults, compactHistory, compactLatestTurn, contentChars, dropSupersededReads, estimateTokens, expandUnchangedReads, hasClearedResults, pruneToolOutputs, recallResult, shortenOldEditArgs, shouldCompact, unchangedReadNote, workingStateFor } from './compaction';
+import { DEFAULT_CONTEXT, DEFAULT_RATIO, OUTDATED_REWRITE_MIN_CHARS, RECALL_SPEC, RECALL_TOOL, SUMMARY_SYSTEM, attachWorkingState, cleanSummary, clearFinishedRequests, clearOldToolResults, FINISHED_MIN_CHARS, compactHistory, compactLatestTurn, contentChars, dropSupersededReads, estimateTokens, expandUnchangedReads, hasClearedResults, pruneToolOutputs, recallResult, shortenOldEditArgs, shouldCompact, unchangedReadNote, workingStateFor } from './compaction';
 import * as path from 'path';
 import { FileReadTracker, resolveIn } from './fstools';
 import { LoopGuard, withNudge } from './loopGuard';
@@ -396,6 +396,11 @@ export class Agent {
     if (!this.deps.subagent && before > LONG_CHAT_TOKENS && !this.longChatNoted) {
       this.longChatNoted = true;
       ui.info(`This chat is long (~${Math.round(before / 1000)}k tokens), and every request resends it. For an unrelated task, a new chat uses far fewer tokens.`);
+    }
+    // Earlier requests are finished: their tool results and edits shrink to a short start plus an id (compaction.ts).
+    if (!this.deps.subagent && this.deps.clearFinishedRequests?.() && this.history.length) {
+      const cleared = clearFinishedRequests(expandUnchangedReads(this.history));
+      if (contentChars(this.history) - contentChars(cleared) >= FINISHED_MIN_CHARS) { this.history = cleared; }
     }
     this.startDiagnosis(display ?? userText);
     const lockNote = this.diag && !this.diag.unlocked ? `\n\n${DIAGNOSE_FIRST_REMINDER}` : '';

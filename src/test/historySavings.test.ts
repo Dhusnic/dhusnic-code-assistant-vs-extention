@@ -9,7 +9,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import {
-  CLEAR_KEEP_RESULTS, RECALL_TOOL, changedFilesFrom, clearOldToolResults, hasClearedResults, recallResult, shortenOldEditArgs,
+  CLEAR_KEEP_RESULTS, FINISHED_KEEP_CHARS, RECALL_TOOL, changedFilesFrom, clearFinishedRequests, clearOldToolResults, hasClearedResults, recallResult, shortenOldEditArgs,
 } from '../core/compaction';
 import { historyToUi } from '../core/sessions';
 import { ChatMessage, stripUiFields } from '../core/llm';
@@ -98,6 +98,45 @@ test('agent: with the setting on, old results are cleared, recall_result is offe
 test('agent: with the setting off, nothing is cleared', async () => {
   const { agent } = await bigChat(false);
   assert.match(agent.history.find((m) => m.tool_call_id === 'r0' && m.role === 'tool')!.content!, /^1\t0{100}/);
+});
+
+test('clearFinishedRequests: earlier results keep their start and an id; small ones, decisions and edits are handled', () => {
+  const big = 'r'.repeat(5000);
+  const h: ChatMessage[] = [
+    asst('r1', 'read_file', { path: 'a' }), tool('r1', big),
+    asst('t1', 'todo_write', { todos: [] }), tool('t1', 't'.repeat(5000)),
+    asst('s1', 'grep', {}), tool('s1', 'small result'),
+    asst('w1', 'write_file', { path: 'b.ts', content: 'line\n'.repeat(200) }), tool('w1', 'Wrote b.ts'),
+  ];
+  const out = clearFinishedRequests(h);
+  const r1 = out[1];
+  assert.ok(r1.content!.startsWith('r'.repeat(FINISHED_KEEP_CHARS)), 'the start is kept');
+  assert.match(r1.content!, new RegExp(`${RECALL_TOOL} with id "r1"`));
+  assert.ok(r1.content!.length < 600);
+  assert.equal(r1.original?.content, big);
+  assert.equal(recallResult(out, 'r1'), big);
+  assert.equal(out[3], h[3], 'the task list is never cleared');
+  assert.equal(out[5], h[5], 'small results stay');
+  assert.match(JSON.parse(out[6].tool_calls![0].function.arguments).omitted, /omitted/, 'edits are shortened');
+  assert.deepEqual(clearFinishedRequests(out), out, 'clearing again changes nothing');
+  assert.equal(clearOldToolResults(out, 0, 0)[1].content, r1.content, 'the other clearing leaves it alone');
+});
+
+test('agent: with clearFinishedRequests on, a new request sends earlier results shortened; off, it sends them whole', async () => {
+  const run = async (on: boolean) => {
+    const root = await tmpDir();
+    for (let i = 0; i < 3; i++) { await fs.writeFile(path.join(root, `f${i}.txt`), `${'z'.repeat(80)}\n`.repeat(100)); }
+    const llm = fakeLlm([call('read_file', { path: 'f0.txt' }, 'a'), call('read_file', { path: 'f1.txt' }, 'b'), call('read_file', { path: 'f2.txt' }, 'c'), text('one'), text('two')]);
+    const agent = new Agent({
+      root, llm: llm.fn, getConfig: () => ({ baseUrl: '', apiKey: '', model: 'm', temperature: 0, allowSelfSigned: true }),
+      tools: () => createFsTools(), contextLimit: () => 1_000_000, clearFinishedRequests: () => on,
+    });
+    await agent.send('first', { mode: 'auto', effort: 'low', model: 'm' }, recordingUi());
+    await agent.send('second', { mode: 'auto', effort: 'low', model: 'm' }, recordingUi());
+    return llm.calls.at(-1)!.find((m: any) => m.role === 'tool' && m.tool_call_id === 'a')!.content as string;
+  };
+  assert.match(await run(true), /cleared to save context/);
+  assert.doesNotMatch(await run(false), /cleared/);
 });
 
 test('HeadTail: endless command output keeps the start and the end, not everything', () => {

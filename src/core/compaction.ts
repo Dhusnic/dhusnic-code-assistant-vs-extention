@@ -13,7 +13,9 @@
  * (shortenOldEditArgs), since the file on disk has the result. With the clearOldToolResults setting on, once the
  * conversation passes CLEAR_TRIGGER_TOKENS every tool result but the newest CLEAR_KEEP_RESULTS is replaced by a note
  * with its id, and the model can ask for it again with recall_result. Both keep the full text in `original`, which
- * is never sent to the model, so the UI still shows it. When that is not enough, everything before the latest user
+ * is never sent to the model, so the UI still shows it. With the clearFinishedRequests setting on, a new request
+ * shortens the results and edits of all earlier requests the same way (clearFinishedRequests), keeping the start of
+ * each result; that rewrite happens once per request, when the conversation changes anyway. When that is not enough, everything before the latest user
  * turn is replaced by a summary written by the model. A summary loses detail the model needs to carry on, so a
  * deterministic "Working state" block is appended to it: the files changed in this session (with approximate +/- line
  * counts taken from the edit tool calls), the current task list, the last check results and the latest user request
@@ -241,10 +243,39 @@ export function clearOldToolResults(messages: ChatMessage[], keep = CLEAR_KEEP_R
     if (++seen <= keep) { continue; }
     const name = names.get(m.tool_call_id) ?? 'tool';
     const c = m.content ?? '';
-    if (NEVER_CLEAR.has(name) || c.length < 800 || isShortened(c)) { continue; }
+    if (NEVER_CLEAR.has(name) || c.length < 800 || isShortened(c) || m.original?.content !== undefined) { continue; }
     out[i] = { ...m, content: `${CLEARED_PREFIX}${name}${CLEARED_MARK} (${c.length} characters). Call ${RECALL_TOOL} with id "${m.tool_call_id}" to see it again.]`, original: { ...m.original, content: c } };
   }
   return out;
+}
+
+/** Characters kept from the start of each result of a finished request. */
+export const FINISHED_KEEP_CHARS = 300;
+/** Clearing finished requests rewrites history once per new request; below this saving it is not worth it. */
+export const FINISHED_MIN_CHARS = 8_000;
+
+/**
+ * Called when a new request starts, so every message so far belongs to a finished request. Each larger tool result
+ * keeps its first FINISHED_KEEP_CHARS characters and a note with its id (recall_result hands the rest back), and edit
+ * arguments are shortened (shortenOldEditArgs). What the model concluded stays: its own messages are never touched.
+ * The rewrite happens at most once per request, when the conversation changes anyway, so the prompt cache is broken
+ * only there. Pure.
+ */
+export function clearFinishedRequests(messages: ChatMessage[], keepChars = FINISHED_KEEP_CHARS): ChatMessage[] {
+  const names = new Map<string, string>();
+  for (const m of messages) { for (const c of m.role === 'assistant' ? m.tool_calls ?? [] : []) { names.set(c.id, c.function.name); } }
+  const cleared = messages.map((m) => {
+    if (m.role !== 'tool' || !m.tool_call_id || m.original?.content !== undefined) { return m; }
+    const name = names.get(m.tool_call_id) ?? 'tool';
+    const c = m.content ?? '';
+    if (NEVER_CLEAR.has(name) || c.length < keepChars + 500 || isShortened(c)) { return m; }
+    return {
+      ...m,
+      content: `${c.slice(0, keepChars)}\n…[the rest of this ${name} result, from an earlier request, was cleared to save context (${c.length} characters in all). Call ${RECALL_TOOL} with id "${m.tool_call_id}" to see it in full.]`,
+      original: { ...m.original, content: c },
+    };
+  });
+  return shortenOldEditArgs(cleared, 0);
 }
 
 const isShortened = (c: string): boolean => (c.startsWith(CLEARED_PREFIX) && c.includes(CLEARED_MARK)) || isUnchangedNote(c) || c.startsWith('[older read of ');

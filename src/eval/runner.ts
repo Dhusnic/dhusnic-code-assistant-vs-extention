@@ -54,6 +54,8 @@ export interface EvalOptions {
   selfReview?: SelfReviewSetting;
   /** infraonAssistant.clearOldToolResults for this extension's agent (default: off, as for users). */
   clearOldResults?: boolean;
+  /** infraonAssistant.clearFinishedRequests for this extension's agent (default: off, as for users). */
+  clearFinishedRequests?: boolean;
   /** Override the per-task time limit (tests use short ones). */
   timeoutSeconds?: number;
 }
@@ -249,6 +251,7 @@ async function runOne(task: EvalTask, run: number, kind: AgentKind, opts: EvalOp
       diagnoseFirst: opts.diagnoseFirst ? () => opts.diagnoseFirst! : undefined,
       selfReview: opts.selfReview ? () => opts.selfReview! : undefined,
       clearOldResults: opts.clearOldResults ? () => true : undefined,
+      clearFinishedRequests: opts.clearFinishedRequests ? () => true : undefined,
     });
     const timer = setTimeout(() => { timedOut = true; note('time limit reached: cancelling the agent'); agent.cancel(); }, limitMs);
     try {

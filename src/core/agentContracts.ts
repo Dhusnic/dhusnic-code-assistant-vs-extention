@@ -100,6 +100,8 @@ export interface AgentDeps {
   compactRatio?: () => number;
   /** infraonAssistant.clearOldToolResults: clear old tool results in long chats (compaction.ts). Default off. */
   clearOldResults?: () => boolean;
+  /** infraonAssistant.clearFinishedRequests: shrink earlier requests' tool results when a new request starts. Default off. */
+  clearFinishedRequests?: () => boolean;
   /** Internal: marks a sub-agent (no further delegation). */
   subagent?: boolean;
   /** Runs a sub-agent through the session runtime (tracked, visible, saved). Without it, sub-agents run inline, read-only. */

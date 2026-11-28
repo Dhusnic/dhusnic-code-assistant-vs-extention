@@ -317,6 +317,12 @@
                         "description": "Fraction of the context window at which old conversation is trimmed/summarized automatically.",
                         "order": 7
                     },
+                    "infraonAssistant.clearFinishedRequests": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When you send a new message, shorten the tool results and file edits of your earlier requests in this chat to their first lines, to save tokens. The agent can ask for a shortened result in full. The chat still shows everything.",
+                        "order": 7
+                    },
                     "infraonAssistant.clearOldToolResults": {
                         "type": "boolean",
                         "default": false,
