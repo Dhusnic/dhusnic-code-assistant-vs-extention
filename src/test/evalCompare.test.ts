@@ -168,6 +168,16 @@ test('eval args: --agent and Cline options', () => {
   assert.match(String(parseArgs(['--agent', 'copilot'])), /infraon, cline or both/);
 });
 
+test('eval args: --self-review defaults to the extension default and accepts its values', () => {
+  const d = parseArgs([]);
+  assert.ok(typeof d !== 'string');
+  assert.equal(d.selfReview, 'high');
+  const a = parseArgs(['--self-review', 'always']);
+  assert.ok(typeof a !== 'string');
+  assert.equal(a.selfReview, 'always');
+  assert.match(String(parseArgs(['--self-review', 'sometimes'])), /off, high or always/);
+});
+
 test('comparison report: per task and per agent, naming the tasks where the agents differ', () => {
   const run = (agent: 'infraon' | 'cline', task: string, passed: boolean, durationMs: number): RunResult => ({
     agent, task, run: 1, passed, reason: passed ? 'passed' : 'check failed', durationMs, llmCalls: 4, promptTokens: 1000, completionTokens: 100,
