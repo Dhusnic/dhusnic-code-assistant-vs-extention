@@ -1,9 +1,16 @@
 # Infraon vs Cline: accuracy comparison, 2026-11-30
 
-**Bottom line:** before the fix, Cline passed 88.3% of runs and Infraon 73.3%. After the fix (a requirement-check
-rule in the system prompt, plus self-review at medium effort), both agents pass **83.3%**. Infraon gained 10 points.
-Cline's 5-point drop is run-to-run noise, since its agent did not change between the two runs. On this task set the
-two agents are now level. Infraon's speed advantage is gone: both now average about 19–20 s per task.
+**Bottom line:** before the fix, Cline passed 88.3% of runs and Infraon 73.3%.
+
+| Configuration | Infraon | Cline | Infraon avg time |
+|---|---|---|---|
+| Baseline (before the fix) | 73.3% | 88.3% | 8.4 s |
+| **As shipped in PR #7** (prompt fix; self-review at its default, off at medium) | **80.0%** | 85.0% | 13.3 s |
+| Prompt fix + self-review at medium (`--self-review always`) | **83.3%** | 83.3% | 19.2 s |
+
+The prompt fix alone gains Infraon about 7 points and keeps it about 2× faster than Cline. Adding self-review at
+medium effort brings it level with Cline, at Cline's speed. Cline's agent never changed, so its spread from 83.3% to
+88.3% is run-to-run noise: treat differences of a few points as within it.
 
 ## Setup
 
@@ -143,30 +150,75 @@ After the fix:
   sql-params.
 - **Cline ahead:** env-flag-parsing, invoice-rounding, logger-redact, question-env-var, question-status-code.
 
-## 6. Open items
+## 6. Full comparison with the shipped defaults (PR #7 as merged)
 
-- **question-env-var regressed (3/3 → 0/3).** This is not a self-review problem. In all three after-fix runs the agent
+Committed branch (`47f8744`), extension defaults: the prompt fix, with self-review at its default of `high` (so it does
+not run at medium effort). All 40 tasks × 3 runs, both agents, one uninterrupted run.
+
+| Agent | Baseline pass | Shipped-defaults pass | Change | Avg / median time | Avg LLM calls | Avg tokens in / out |
+|---|---|---|---|---|---|---|
+| Infraon | 73.3% (88/120) | **80.0%** (96/120) | **+6.7 pts** | 13.3 s / 8.3 s | 8.5 | 73,294 / 1,711 |
+| Cline | 88.3% (106/120) | **85.0%** (102/120) | −3.3 pts (noise) | 25.2 s / 15.8 s | 12.3 | 97,205 / 3,107 |
+
+One Cline run (invoice-rounding, run 3) failed on a gateway timeout rather than on the task. Counted as a pass, Cline
+would be at 85.8%. One Infraon run also hit a gateway error but passed after a retry. No runs timed out.
+
+Tasks whose results changed or differ (all other tasks: 3/3 for both agents, before and after):
+
+| Task | Infraon before | Infraon after | Cline before | Cline after |
+|---|---|---|---|---|
+| add-months-clamp | 3 | 3 | 1 | 1 |
+| api-options-object | 0 | 1 | 0 | 0 |
+| cli-exit-code | 0 | 0 | 1 | 1 |
+| compose-middleware | 2 | 3 | 2 | 3 |
+| config-deep-merge | 1 | 1 | 3 | 3 |
+| cursor-pagination | 0 | 0 | 0 | 0 |
+| debounce-trailing | 1 | 2 | 3 | 3 |
+| dedupe-contacts | 0 | 0 | 3 | 2 |
+| env-flag-parsing | 1 | 0 | 3 | 2 |
+| event-bus-once | 0 | 1 | 3 | 3 |
+| invoice-rounding | 0 | 1 | 2 | 2 |
+| path-traversal | 3 | 3 | 3 | 1 |
+| py-parse-duration | 2 | 3 | 3 | 3 |
+| question-callers | 1 | 2 | 1 | 3 |
+| question-env-var | 3 | 2 | 3 | 3 |
+| retry-backoff | 3 | 3 | 3 | 2 |
+| router-query | 1 | 3 | 3 | 2 |
+| search-upload-limit | 2 | 2 | 3 | 3 |
+| sort-versions | 2 | 3 | 3 | 2 |
+
+Compared with section 5, the tasks self-review fixes and the prompt rule alone does not are mainly `dedupe-contacts`
+(0/3 here, 3/3 with self-review), `config-deep-merge` (1 vs 3) and `event-bus-once` (1 vs 3). On those the model still
+skips the requirement check unless the review asks.
+
+Report: `eval-results/2026-11-30T16-04-19-573Z.json`.
+
+## 7. Open items
+
+- **question-env-var (3/3 → 0/3 with self-review, 2/3 with the defaults).** In the three runs in section 5 the agent
   read `src/config/index.js` but not `src/config/env.js`, which adds the `ACME_` prefix, so it answered `UPLOAD_ROOT`
-  instead of `ACME_UPLOAD_ROOT`. The baseline runs read both files. Question tasks may need their own rule: trace a
-  value to where it is actually read, including prefixes and overrides.
+  instead of `ACME_UPLOAD_ROOT`. The baseline runs read both files. The 2/3 in section 6 suggests this is mostly
+  run-to-run variation in what the agent reads. Question tasks may still need their own rule: trace a value to where
+  it is actually read, including prefixes and overrides.
 - **Self-review false positives.** On question-env-var the reviewer flagged a harmless trailing newline and a format
   problem that wasn't there. That costs extra calls but changed no outcome.
 - **Both agents fail api-options-object and cursor-pagination (0/3).** Check whether these tasks or their graders are
   stricter than their prompts.
 - **invoice-rounding is still weak for Infraon (1/3 vs Cline's 3/3).**
-- **Decision needed: run self-review at medium effort by default?** It brings Infraon level with Cline on accuracy.
-  The cost is about 2.3× the time and 1.7× the tokens of the baseline, which puts Infraon at Cline's speed.
+- **Decision needed: run self-review at medium effort by default?** With the shipped defaults Infraon is at 80.0%
+  (13.3 s per task). Self-review at medium takes it to 83.3%, level with Cline, but at about 19 s per task and about
+  1.7× the baseline's tokens, which is Cline's speed.
 - **Small samples.** With 3 runs per task, single-task swings of one or two passes are mostly noise. Cline moved
   −5 points with no change to its agent.
 - **Node 20.** `npm run test:unit` relies on `node --test` globs, which need Node 21 or later. Use
   `node --test out/test/*.test.js` on Node 20. Six repoMap tests are cancelled on Node 20 with or without this change.
 
-## 7. Reproducing
+## 8. Reproducing
 
 ```bash
 npm install --prefix ~/tools/cline cline
 export INFRAON_EVAL_BASE_URL=<gateway>/v1 INFRAON_EVAL_API_KEY=<key> INFRAON_EVAL_MODEL=qwen3-coder-next INFRAON_EVAL_ALLOW_SELF_SIGNED=1
-npm run eval -- --agent both --cline ~/tools/cline --repeat 3                          # extension defaults
+npm run eval -- --agent both --cline ~/tools/cline --repeat 3                          # extension defaults, as in section 6
 npm run eval -- --agent both --cline ~/tools/cline --repeat 3 --self-review always     # as in section 5
 ```
 
@@ -179,3 +231,4 @@ mean nothing.
 - Weak tasks: `eval-results/2026-11-30T11-08-47-945Z.json` and `eval-results/2026-11-30T11-08-49-971Z.json`
 - Full after-fix run: tasks 1–34 are in `eval-results/full-after-fix.log` (runs `2026-11-30T12-59-10-826Z`; that run
   was interrupted by a session restart). Tasks 35–40 are in `eval-results/2026-11-30T14-57-24-903Z.json`.
+- Full shipped-defaults run: `eval-results/2026-11-30T16-04-19-573Z.json`
