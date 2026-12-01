@@ -1,9 +1,12 @@
 Hi team 👋
 
-Infraon Code Assistant 0.34.0 is out: updates in the sidebar, and bug fixes that start with the real cause 🔄🐞
+Infraon Code Assistant 0.35.0 is out: more accurate changes, and self-review on by default ✅🔎
 
 🆕 What's new
-• Updates in the sidebar: see your version and update status, and Check now / Install / Reload with one click. Update errors now explain the cause in plain words, with a button to fix it (e.g. open the missing setting)
+• Checks every requirement: before finishing, the agent lists each rule, edge case and "always/never/keep" condition in your request and proves it with a test or a short script, not just the existing tests
+• Self-review on by default: the model reviews the change against your request in a fresh conversation and the agent fixes what it finds. In our 40-task eval accuracy went from 80.0% to 83.3% (level with Cline in the same run, on the same model)
+• Self-review switch in the sidebar (LLM section): hover the (i) icon for the trade-off (about 45% more time and tokens per task) and turn it off if you prefer speed
+• Updates in the sidebar: see your version and update status, and Check now / Install / Reload with one click
 • Bug fixes start with the real cause: when you ask for a fix, the agent must first prove the root cause (code it read + a reproduction it ran) before it may change your code, and the reproduction must pass afterwards. No more patching the symptom. Turn off with infraonAssistant.diagnoseFirst = off
 • File and folder tools: the agent can create folders, move/rename, copy and delete files and folders (with approval, and undoable with rewind), and show a folder tree
 • Screenshots: the agent can capture your screen, the VS Code window, another app's window or part of the screen, and tell you what it sees
