@@ -160,8 +160,9 @@ not run at medium effort). All 40 tasks × 3 runs, both agents, one uninterrupte
 | Infraon | 73.3% (88/120) | **80.0%** (96/120) | **+6.7 pts** | 13.3 s / 8.3 s | 8.5 | 73,294 / 1,711 |
 | Cline | 88.3% (106/120) | **85.0%** (102/120) | −3.3 pts (noise) | 25.2 s / 15.8 s | 12.3 | 97,205 / 3,107 |
 
-One Cline run (invoice-rounding, run 3) failed on a gateway timeout rather than on the task. Counted as a pass, Cline
-would be at 85.8%. One Infraon run also hit a gateway error but passed after a retry. No runs timed out.
+One Cline run (invoice-rounding, run 3) failed on a gateway timeout rather than on the task. It is counted as a failed
+run in the 85.0%; counted as a pass, Cline would be at 85.8%. One Infraon run also hit a gateway error but passed after
+a retry. No run hit the eval's per-task time limit.
 
 Tasks whose results changed or differ (all other tasks: 3/3 for both agents, before and after):
 
@@ -202,9 +203,11 @@ Report: `eval-results/2026-11-30T16-04-19-573Z.json`.
   it is actually read, including prefixes and overrides.
 - **Self-review false positives.** On question-env-var the reviewer flagged a harmless trailing newline and a format
   problem that wasn't there. That costs extra calls but changed no outcome.
-- **Both agents fail api-options-object and cursor-pagination (0/3).** Check whether these tasks or their graders are
-  stricter than their prompts.
-- **invoice-rounding is still weak for Infraon (1/3 vs Cline's 3/3).**
+- **Both agents fail api-options-object and cursor-pagination (0/3 with self-review, section 5).** With the shipped
+  defaults (section 6) Infraon passed api-options-object once (1/3); the other three results stayed at 0/3. Check
+  whether these tasks or their graders are stricter than their prompts.
+- **invoice-rounding is still weak for Infraon (1/3 vs Cline's 3/3 in section 5; 1/3 vs 2/3 in section 6, where one
+  Cline failure was the gateway timeout).**
 - **Decision needed: run self-review at medium effort by default?** With the shipped defaults Infraon is at 80.0%
   (13.3 s per task). Self-review at medium takes it to 83.3%, level with Cline, but at about 19 s per task and about
   1.7× the baseline's tokens, which is Cline's speed.
