@@ -203,6 +203,56 @@ The phases are ordered by gain for effort. Each one is small enough to measure a
 2. **Re-decide whether self-review stays on at medium effort.** If the checklist gets most of self-review's gain, setting it back to `high` would win back speed. Measure both settings.
 3. **Update `SELF_REVIEW_IMPACT` in `src/core/selfReview.ts`, the report and the 0.36.0 release notes** from the new runs, with measured tokens.
 
+## 4a. Measured: Phases 1–2 (2026-12-01)
+
+I ran the 20 tasks that failed at least once with the 0.35.0 defaults, 3 runs each, Infraon only, with self-review on. The two configurations ran at the same time against the same gateway, so both saw the same load. Raw results: `eval-results/2026-12-01T05-00-08-987Z.json` (checklist off) and `eval-results/2026-12-01T05-00-10-956Z.json` (checklist on).
+
+| | Checklist off (0.35.0) | Checklist on |
+|---|---|---|
+| Pass rate (20 weak tasks) | 70.0% (42/60) | **76.7% (46/60)** |
+| Pass rate per repeat | 70, 80, 60% | 70, 80, 80% |
+| Time per task | 29.6 s | 47.7 s (1.6×) |
+| LLM calls per task | 14.6 | 28.1 (1.9×) |
+| Tokens per task | 147k | 397k (2.7×) |
+
+Each configuration also lost one run of add-months-clamp to a 180-second gateway stall.
+
+**Per task.** The checklist did better on 6 tasks:
+
+- env-flag-parsing: 1 → 3
+- cli-exit-code: 2 → 3
+- event-bus-once: 2 → 3
+- invoice-rounding: 1 → 2
+- logger-redact: 2 → 3
+- sort-versions: 1 → 2
+
+It did worse on 3 tasks:
+
+- api-options-object: 1 → 0
+- compose-middleware: 3 → 2
+- question-env-var: 2 → 1
+
+cursor-pagination stayed at 0 out of 3 in both configurations.
+
+**How to read this.** The net change is +4 runs, which is 6.7 points on these 20 tasks. Across the full 40-task suite, that would be about +3.3 points. The change is the right way round on the tasks the checklist targets.
+
+It is still within the noise. The checklist-off run's own repeats ranged from 60% to 80%. Out of the 9 tasks that moved, 6 went up and 3 went down, which a sign test cannot tell apart from chance.
+
+The cost is high:
+
+- about 2.7× the tokens;
+- about 1.6× the time.
+
+The cost comes from the number of checks. The agent records about 5 to 8 items, and it runs each check as a separate command.
+
+**Why cursor-pagination still fails.** The agent recorded the rules and ran a check for each one. But it wrote each expected value from its own reading of the request, so a check agreed with wrong code. Phase 3 addresses this: the reviewer writes the expected values without seeing the code.
+
+**Cost levers to try before turning this on by default:**
+
+- run all the checks in one command;
+- cap the list at the rules that need code behaviour, rather than signatures already proven by the project tests;
+- turn the checklist on only at High and Max effort, as self-review used to be.
+
 ## 5. Targets and risks
 
 | Item | Now (0.35.0) | Target after Phases 1–4 |
