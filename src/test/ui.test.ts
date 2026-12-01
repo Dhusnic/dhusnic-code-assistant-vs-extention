@@ -185,3 +185,15 @@ test('session name: pencil icon, inline edit with autosave, native Ctrl+Z, Enter
   const panel = fs.readFileSync(path.join(ROOT, 'src', 'host', 'sessionPanel.ts'), 'utf8');
   assert.match(panel, /case 'setTitle'/);
 });
+
+test('sidebar: the Self-review switch posts setSelfReview, the host handles it, and the info tip shows the measured trade-off', () => {
+  const js = read('sidebar.js');
+  assert.match(js, /post\(\{ type: 'setSelfReview', on: e\.target\.checked \}\)/);
+  assert.match(js, /<span class="sl">\$\{state\}<\/span><input type="checkbox" id="srToggle"/, 'the state label sits right before the switch input');
+  assert.match(js, /role="tooltip" id="srTip"/);
+  assert.match(js, /aria-describedby="srTip"/);
+  for (const f of ['accuracy', 'time', 'tokens', 'calls']) { assert.ok(js.includes(`i.${f})`), f); }
+  const host = fs.readFileSync(path.join(ROOT, 'src', 'host', 'sidebarView.ts'), 'utf8');
+  assert.match(host, /case 'setSelfReview': await hub\.setSelfReview\(m\.on === true\)/);
+  assert.match(read('chat.css'), /\.sr-row \.info \.tip \{/);
+});

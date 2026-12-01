@@ -143,6 +143,7 @@ export class SidebarView implements vscode.WebviewViewProvider, SidebarSink {
       case 'stopAgent': hub.manager.stop(String(m.sid), String(m.aid)); break;
       case 'stopSession': hub.manager.stopAll(String(m.id)); break;
       case 'setModel': if (typeof m.value === 'string') { hub.setDefaults({ model: m.value }); this.refresh(); } break;
+      case 'setSelfReview': await hub.setSelfReview(m.on === true); this.refresh(); break;
       case 'openSettings': await vscode.commands.executeCommand('workbench.action.openSettings', 'infraonAssistant'); break;
       case 'setApiKey': await vscode.commands.executeCommand('infraonAssistant.setApiKey'); await hub.checkHealth(); break;
       case 'openSkill': await hub.openSkill(String(m.name)); break;

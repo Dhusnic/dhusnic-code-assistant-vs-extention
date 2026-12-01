@@ -5,7 +5,7 @@
  *                   [--history | --history-file <file>]
  *                   [--agent infraon|cline|both] [--cline <path>] [--cline-thinking <level>] [--native-sampling]
  *                   [--diagnose-first auto|off]   (the diagnose-first lock, diagnosis.ts; default off)
- *                   [--self-review off|high|always]   (infraonAssistant.selfReview, selfReview.ts; default high, as in the extension)
+ *                   [--self-review off|high|always]   (infraonAssistant.selfReview, selfReview.ts; default always, as in the extension)
  *
  * Environment (never prompted for):
  *   INFRAON_EVAL_BASE_URL          the gateway, e.g. https://llm.internal/v1
@@ -30,7 +30,7 @@ import * as path from 'path';
 import { streamChat } from '../core/llm';
 import { NON_STANDARD_FIELDS, resolveSampling, samplingBody } from '../core/sampling';
 import { Effort, isEffort } from '../core/policy';
-import type { SelfReviewSetting } from '../core/selfReview';
+import { SELF_REVIEW_DEFAULT, SelfReviewSetting } from '../core/selfReview';
 import { ClineConfig, clineLauncher, findCline, setupClineHome } from './cline';
 import { Meter, startMeter } from './meter';
 import { AgentKind, appendHistory, formatReport, historyEntry, runEval } from './runner';
@@ -46,7 +46,7 @@ interface Args {
 export const DEFAULT_HISTORY = '<default>';
 
 export function parseArgs(argv: string[]): Args | string {
-  const a: Args = { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false, selfReview: 'high' };
+  const a: Args = { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false, selfReview: SELF_REVIEW_DEFAULT };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const val = () => { const v = argv[++i]; if (v === undefined) { throw new Error(`${k} needs a value`); } return v; };

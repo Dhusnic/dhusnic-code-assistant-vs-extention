@@ -5,7 +5,7 @@ import * as path from 'path';
 import { Agent } from '../core/agent';
 import { createFsTools } from '../core/fstools';
 import { CheckpointStore } from '../core/checkpoints';
-import { REVIEW_SYSTEM, SelfReviewSetting, buildReviewDiff, isLgtm, shouldSelfReview } from '../core/selfReview';
+import { REVIEW_SYSTEM, SELF_REVIEW_DEFAULT, SELF_REVIEW_IMPACT, SelfReviewSetting, buildReviewDiff, isLgtm, parseSelfReviewSetting, shouldSelfReview } from '../core/selfReview';
 import { Tool, fnSpec } from '../core/tool';
 import { call, fakeLlm, recordingUi, text, tmpDir } from './helpers';
 
@@ -154,4 +154,26 @@ test('no review when project checks are still failing after the last allowed fix
   await agent.send('capitalize two', opts('low'), ui);
   assert.equal(runs, 2, 'checks ran, failed, one fix round, failed again');
   assert.equal(s.reviewCalls.length, 0, 'the review is skipped while checks are failing');
+});
+
+test('self-review is on at every effort by default, in the code and in package.json', async () => {
+  assert.equal(SELF_REVIEW_DEFAULT, 'always');
+  for (const v of [undefined, '', 'sometimes', 42]) { assert.equal(parseSelfReviewSetting(v), 'always', String(v)); }
+  for (const v of ['off', 'high', 'always'] as const) { assert.equal(parseSelfReviewSetting(v), v); }
+  const pkg = JSON.parse(await fs.readFile(path.join(__dirname, '..', '..', 'package.json'), 'utf8'));
+  const setting = pkg.contributes.configuration.flatMap((c: any) => Object.entries(c.properties ?? {})).find(([k]: [string]) => k === 'infraonAssistant.selfReview')[1];
+  assert.equal(setting.default, SELF_REVIEW_DEFAULT);
+  assert.ok(shouldSelfReview(parseSelfReviewSetting(undefined), 'medium', 'auto', false, 1), 'the default reviews at medium effort');
+});
+
+test('the sidebar impact figures agree with themselves: each change matches its off and on values', () => {
+  const num = (s: string) => Number(s.replace(/[^\d.]/g, ''));
+  const pct = (off: string, on: string) => Math.round((num(on) / num(off) - 1) * 100);
+  const { accuracy, time, calls, tokens } = SELF_REVIEW_IMPACT;
+  assert.equal(accuracy.change, `+${(num(accuracy.on) - num(accuracy.off)).toFixed(1)} pts`);
+  assert.equal(time.change, `+${pct(time.off, time.on)}%`);
+  assert.equal(calls.change, `+${pct(calls.off, calls.on)}%`);
+  const [lo, hi] = tokens.on.split('–').map((x) => num(x));
+  assert.equal(tokens.change, `+${Math.round((lo / num(tokens.off) - 1) * 100)}–${Math.round((hi / num(tokens.off) - 1) * 100)}%`);
+  assert.ok(tokens.estimated, 'the token figure is marked as an estimate');
 });

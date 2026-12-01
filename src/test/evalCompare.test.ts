@@ -171,10 +171,10 @@ test('eval args: --agent and Cline options', () => {
 test('eval args: --self-review defaults to the extension default and accepts its values', () => {
   const d = parseArgs([]);
   assert.ok(typeof d !== 'string');
-  assert.equal(d.selfReview, 'high');
-  const a = parseArgs(['--self-review', 'always']);
+  assert.equal(d.selfReview, 'always');
+  const a = parseArgs(['--self-review', 'high']);
   assert.ok(typeof a !== 'string');
-  assert.equal(a.selfReview, 'always');
+  assert.equal(a.selfReview, 'high');
   assert.match(String(parseArgs(['--self-review', 'sometimes'])), /off, high or always/);
 });
 

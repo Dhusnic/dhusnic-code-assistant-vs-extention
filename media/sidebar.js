@@ -1,4 +1,4 @@
-/* Infraon sidebar: LLM status/usage, session manager with live agent activity, skills, servers, updates (version, last check, install/reload, problems with fixes) and storage check. */
+/* Infraon sidebar: LLM status/usage and the Self-review switch (its info tip shows the measured trade-off), session manager with live agent activity, skills, servers, updates (version, last check, install/reload, problems with fixes) and storage check. */
 (function () {
   const vscode = acquireVsCodeApi();
   const $ = (id) => document.getElementById(id);
@@ -49,6 +49,7 @@
       ${h.ok === false ? `<div class="err">${esc(h.error || '')} <a href="#" id="keyLink">Set API key</a></div>` : ''}
       ${h.state === 'degraded' ? `<div class="err">The gateway answers, but ${esc(l.model)} did not reply to a test request${h.modelError ? ` (${esc(h.modelError)})` : ''}. Chats will wait or fail until it recovers.</div>` : ''}
       <div class="kv"><span>Model</span><select id="modelSel">${(l.models.length ? l.models : [l.model]).map((m) => `<option${m === l.model ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select></div>
+      ${l.selfReview ? selfReviewRow(l.selfReview) : ''}
       <div class="kv"><span>Context</span><b>${k(l.contextWindow)} tokens</b></div>
       <div class="kv"><span>Agents</span><b>${l.running} running${l.queued ? ` · ${l.queued} queued` : ''} / limit ${l.maxConcurrent}</b></div>
       <div class="kv"><span>MCP</span><b class="tags">${mcp}</b></div>
@@ -61,8 +62,29 @@
       ${u.week.errors ? `<div class="kv small"><span>Failed requests (7d)</span><b class="warn">${u.week.errors}</b></div>` : ''}
       <div class="row-btns"><button class="link" id="settingsLink">Settings</button></div>`;
     $('modelSel').onchange = (e) => post({ type: 'setModel', value: e.target.value });
+    const sr = $('srToggle'); if (sr) { sr.onchange = (e) => { e.target.previousElementSibling.textContent = e.target.checked ? 'On' : 'Off'; post({ type: 'setSelfReview', on: e.target.checked }); }; }
     $('settingsLink').onclick = () => post({ type: 'openSettings' });
     const kl = $('keyLink'); if (kl) { kl.onclick = (e) => { e.preventDefault(); post({ type: 'setApiKey' }); }; }
+  }
+
+  /*
+   * Self-review switch (infraonAssistant.selfReview): on = "always", off = "off"; "high" (set in Settings) shows as on
+   * with its limit. The info tip renders SELF_REVIEW_IMPACT from core/selfReview.ts, so the numbers live in one place.
+   */
+  const INFO_SVG = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4.3" stroke-linecap="round"/><circle cx="8" cy="4.9" r=".8" fill="currentColor" stroke="none"/></svg>';
+  function selfReviewRow(sr) {
+    const i = sr.impact, on = sr.setting !== 'off';
+    const state = sr.setting === 'high' ? 'High/Max only' : on ? 'On' : 'Off';
+    const row = (label, f) => `<tr><th scope="row">${label}</th><td><span class="from">${esc(f.off)}</span> → <b>${esc(f.on)}</b>${f.estimated ? '<sup>*</sup>' : ''}<span class="chg ${f.better ? 'up' : 'cost'}">${esc(f.change)}</span></td></tr>`;
+    return `<div class="kv sr-row"><span class="sr-label"><span class="sr-text">Self-review</span>
+        <span class="info" tabindex="0" role="button" aria-label="About self-review" aria-describedby="srTip">${INFO_SVG}
+          <span class="tip" role="tooltip" id="srTip"><b class="tip-h">Self-review before finishing</b>
+            <span class="tip-p">When a request changes files, the model reviews the diff against your request in a fresh conversation, and the agent fixes what it finds.</span>
+            <table class="impact"><thead><tr><th></th><th scope="col">Off → On</th></tr></thead><tbody>
+              ${row('Accuracy', i.accuracy)}${row('Time per task', i.time)}${row('Tokens per task', i.tokens)}${row('LLM calls', i.calls)}
+            </tbody></table>
+            <span class="tip-foot">Measured on ${esc(i.basis)}. <sup>*</sup>Estimated from part of the run. Results vary by model and task.</span></span></span></span>
+      <label class="switch" title="${on ? 'Turn off to save time and tokens' : 'Turn on for higher accuracy'}"><span class="sl">${state}</span><input type="checkbox" id="srToggle" aria-label="Self-review"${on ? ' checked' : ''}><span class="slider"></span></label></div>`;
   }
 
   /* ---------- sessions ---------- */

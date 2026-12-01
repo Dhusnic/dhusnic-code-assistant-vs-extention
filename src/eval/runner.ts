@@ -23,7 +23,7 @@ import { matchesGlob } from '../core/glob';
 import { LlmConfig, LlmFn } from '../core/llm';
 import { Effort } from '../core/policy';
 import { DiagnoseFirstSetting } from '../core/diagnosis';
-import type { SelfReviewSetting } from '../core/selfReview';
+import { SELF_REVIEW_DEFAULT, SelfReviewSetting } from '../core/selfReview';
 import { detectVerifyCommands } from '../core/verify';
 import { DEFAULT_TASK_TIMEOUT_S, EvalTask, solutionDir } from './tasks';
 
@@ -50,7 +50,7 @@ export interface EvalOptions {
   print?: (line: string) => void;
   /** infraonAssistant.diagnoseFirst for this extension's agent (default: off, as before it existed). */
   diagnoseFirst?: DiagnoseFirstSetting;
-  /** infraonAssistant.selfReview for this extension's agent (default: high, the extension's default). */
+  /** infraonAssistant.selfReview for this extension's agent (default: always, the extension's default). */
   selfReview?: SelfReviewSetting;
   /** Override the per-task time limit (tests use short ones). */
   timeoutSeconds?: number;
@@ -238,7 +238,7 @@ async function runOne(task: EvalTask, run: number, kind: AgentKind, opts: EvalOp
       root: work, llm: counted, getConfig: () => opts.llmConfig, tools: () => createFsTools(),
       checks: () => detectVerifyCommands(work),
       diagnoseFirst: opts.diagnoseFirst ? () => opts.diagnoseFirst! : undefined,
-      selfReview: () => opts.selfReview ?? 'high',
+      selfReview: () => opts.selfReview ?? SELF_REVIEW_DEFAULT,
     });
     const timer = setTimeout(() => { timedOut = true; note('time limit reached: cancelling the agent'); agent.cancel(); }, limitMs);
     try {

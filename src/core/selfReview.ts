@@ -15,6 +15,10 @@
  * Never fatal: a failed or empty review call only produces a one-line notice and the turn finishes normally. A user
  * cancel (the turn's signal) propagates like any other cancel. Uses the same LLM gateway and model as the main
  * conversation (getConfig), so no new outbound traffic. Sub-agents and plan mode never review.
+ *
+ * On by default at every effort ("always"): in the eval it raised the pass rate for a moderate cost in time and
+ * tokens. SELF_REVIEW_IMPACT holds those measured numbers; the sidebar's Self-review switch shows them so the user can
+ * weigh the trade-off before turning it off.
  */
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -24,8 +28,28 @@ import type { AgentDeps, AgentUi, RunOptions } from './agentContracts';
 import { diffText } from './diff';
 import { estimateTokens } from './compaction';
 
-/** The infraonAssistant.selfReview setting: never, at high and max effort (the default), or at every effort. */
+/** The infraonAssistant.selfReview setting: never, at high and max effort only, or at every effort (the default). */
 export type SelfReviewSetting = 'off' | 'high' | 'always';
+
+/** The setting's default, here, in package.json, in the host and in the eval. */
+export const SELF_REVIEW_DEFAULT: SelfReviewSetting = 'always';
+
+/** One measured figure with self-review off and on, and the change (`better`: whether that change is an improvement). */
+export interface ImpactFigure { off: string; on: string; change: string; better: boolean; estimated?: boolean }
+
+/**
+ * What self-review changed in the eval (eval/reports/2026-11-30-infraon-vs-cline.md, sections 5 and 6): 40 coding
+ * tasks × 3 runs, medium effort, qwen3-coder-next. "Off" is the full run with the review off at medium effort; "on"
+ * is the full run with --self-review always. Tokens (input + output per task) were only recorded for part of the "on"
+ * run: on those tasks the review added 41% to 68%, applied here to the "off" average. Update these with the report.
+ */
+export const SELF_REVIEW_IMPACT = {
+  accuracy: { off: '80.0%', on: '83.3%', change: '+3.3 pts', better: true },
+  time: { off: '13.3 s', on: '19.2 s', change: '+44%', better: false },
+  tokens: { off: '75k', on: '106k–126k', change: '+41–68%', better: false, estimated: true },
+  calls: { off: '8.5', on: '13.3', change: '+56%', better: false },
+  basis: '40 coding tasks × 3 runs, qwen3-coder-next, medium effort (Nov 2026)',
+} as const satisfies Record<'accuracy' | 'time' | 'tokens' | 'calls', ImpactFigure> & { basis: string };
 
 /** Upper bound on the review input (requests + diff), in characters. */
 export const REVIEW_INPUT_CHARS = 24_000;
@@ -56,7 +80,7 @@ export function shouldSelfReview(setting: SelfReviewSetting | undefined, effort:
 
 /** Reads the setting's value, falling back to the default for anything unknown. */
 export function parseSelfReviewSetting(v: unknown): SelfReviewSetting {
-  return v === 'off' || v === 'always' ? v : 'high';
+  return v === 'off' || v === 'high' || v === 'always' ? v : SELF_REVIEW_DEFAULT;
 }
 
 /** True when the reply means "nothing to fix". */
