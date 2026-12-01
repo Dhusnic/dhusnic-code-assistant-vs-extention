@@ -69,6 +69,13 @@ test('firstFailure: a named test wins over a file-level failure; the file alone 
   assert.deepEqual(firstFailure(both), { test: 'hidden: cursor pages', message: 'Expected values to be strictly equal: 120 !== null' });
 });
 
+test('firstFailure: the spec reporter (Node 23 and later) names the first failing test, not the last output line', () => {
+  const out = ['✖ hidden: dates are YYYY-MM-DD (9.8ms)', 'ℹ tests 3', 'ℹ fail 1', '', '✖ failing tests:', '',
+    'test at test/format-date.hidden.test.js:6:1', '✖ hidden: dates are YYYY-MM-DD (9.8634ms)',
+    '  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:', '  + actual - expected', '    code: 1', '  }', '[exit 1]'].join('\n');
+  assert.deepEqual(firstFailure(out), { test: 'hidden: dates are YYYY-MM-DD', message: 'Expected values to be strictly equal:' });
+});
+
 test('firstFailure: Python unittest names the test and the exception line', () => {
   const out = `======================================================================
 ERROR: test_minutes_are_not_confused_with_ms (tests.test_duration_hidden.Hidden)

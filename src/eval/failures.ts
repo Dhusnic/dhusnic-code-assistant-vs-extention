@@ -2,9 +2,11 @@
  * Reads eval results for their meaning: what failed in a run, and how noisy a pass rate is.
  *
  * firstFailure reads a task check's output and names the first failing test and its message, so a report can say
- * WHY a run failed without anyone opening the log. It understands the three outputs our graders produce:
+ * WHY a run failed without anyone opening the log. It understands the outputs our graders produce:
  *   - node:test TAP ("not ok N - name" followed by a YAML block with `error:`), preferring a named test over a
  *     file-level failure (a test file that crashed is reported under its path);
+ *   - node:test's spec reporter (the default without a terminal since Node 23): each "✖ name (N ms)" under
+ *     "failing tests:", with the error on the next line;
  *   - Python unittest ("FAIL: test_x (module.Class)" / "ERROR: …", with the exception as the traceback's last line);
  *   - anything else (question tasks' graders print e.g. "Wrong answer: …"): the last non-empty line before the
  *     runner's "[exit N]" marker.
@@ -69,6 +71,26 @@ function fromTap(lines: string[]): CheckFailure | undefined {
   return fileLevel;
 }
 
+function fromSpec(lines: string[]): CheckFailure | undefined {
+  const start = lines.findIndex((l) => /^✖ failing tests:/.test(l));
+  if (start < 0) { return undefined; }
+  let fileLevel: CheckFailure | undefined;
+  for (let i = start + 1; i < lines.length; i++) {
+    const m = /^✖ (.+?)(?: \([\d.]+ms\))?(?: # .*)?$/.exec(lines[i]);
+    if (!m) { continue; }
+    const name = m[1];
+    // The error's first line, without its "SomeError [CODE]: " prefix, so it reads like the TAP message.
+    const next = (lines[i + 1] ?? '').trim().replace(/^\w*Error(?: \[\w+\])?: /, '');
+    const message = oneLine(next.replace(/^'(.*)'$/, '$1') || 'failed');
+    if (/[\\/]/.test(name) && /\.[cm]?[jt]s$/.test(name)) {
+      fileLevel ??= { test: name.split(/[\\/]/).pop(), message };
+      continue;
+    }
+    return { test: name, message };
+  }
+  return fileLevel;
+}
+
 function fromUnittest(lines: string[]): CheckFailure | undefined {
   const i = lines.findIndex((l) => /^(FAIL|ERROR): \S+/.test(l));
   if (i < 0) { return undefined; }
@@ -87,7 +109,7 @@ function fromUnittest(lines: string[]): CheckFailure | undefined {
 export function firstFailure(output: string): CheckFailure | undefined {
   if (!output || /\[exit 0\]\s*$/.test(output)) { return undefined; }
   const lines = output.split(/\r?\n/);
-  const found = fromTap(lines) ?? fromUnittest(lines);
+  const found = fromTap(lines) ?? fromSpec(lines) ?? fromUnittest(lines);
   if (found) { return found; }
   const body = output.replace(/\[exit -?\d+\]\s*$/, '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   return body.length ? { message: oneLine(body[body.length - 1]) } : undefined;
