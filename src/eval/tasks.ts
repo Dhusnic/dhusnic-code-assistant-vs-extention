@@ -10,7 +10,8 @@ import { spawnSync } from 'child_process';
  *   eval/tasks/<folder>/<hidden>/   optional: files copied into the repository only at grading time
  *   eval/tasks/<folder>/solution/   the reference solution: files copied over repo/ (see applySolution in runner.ts)
  *
- * difficulty, language and requires are metadata for reports and filtering. requires names toolchains the task
+ * difficulty, language and requires are metadata for reports and filtering. note is shown in reports when the task
+ * fails (e.g. a known gap between what the prompt states and what the hidden tests check). requires names toolchains the task
  * needs beyond Node (see TOOLCHAINS); a task whose toolchain is missing on this machine is skipped, not failed.
  */
 export interface EvalTask {
@@ -32,6 +33,8 @@ export interface EvalTask {
   language?: string;
   /** Toolchains the check needs besides plain Node (keys of TOOLCHAINS). */
   requires?: string[];
+  /** Shown in reports when the task fails: context a reader needs, e.g. a hidden test stricter than the prompt. */
+  note?: string;
   /** Folder inside the task folder with the reference solution (default "solution" when it exists). */
   solution?: string;
   /** Absolute path of the task folder (set by loadTasks). */
@@ -95,6 +98,7 @@ export function validateTask(raw: any, dir: string): string[] {
   }
   if (raw.difficulty !== undefined && !DIFFICULTIES.includes(raw.difficulty)) { errs.push(`"difficulty" must be one of ${DIFFICULTIES.join(', ')}`); }
   if (raw.language !== undefined && (typeof raw.language !== 'string' || !raw.language.trim())) { errs.push('"language" must be a non-empty string'); }
+  if (raw.note !== undefined && (typeof raw.note !== 'string' || !raw.note.trim())) { errs.push('"note" must be a non-empty string'); }
   if (isStringArray(raw.requires)) {
     for (const t of raw.requires) { if (!(t in TOOLCHAINS)) { errs.push(`unknown toolchain "${t}" in "requires" (known: ${Object.keys(TOOLCHAINS).join(', ')})`); } }
   }

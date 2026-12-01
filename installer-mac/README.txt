@@ -27,11 +27,23 @@ What the installer does
 - First install only: checks your key against the Infraon LLM gateway, then stores it in VS Code's
   encrypted storage.
 
-New in 0.35.0: shell commands you can copy, re-run and read in full
+New in 0.37.0: shell commands you can copy, re-run and read in full
 - Commands the agent runs now show as a box with the command (IN) and a preview of its output (OUT).
 - Hover the box to copy the command, or to run it again yourself in a VS Code terminal (local
   commands only; commands on remote servers can be copied).
 - Click the box to open the complete output in an editor tab.
+
+New in 0.35.0: more accurate changes, with a switch for self-review
+- Before finishing, the agent now lists every requirement in your request (each rule, edge case and
+  "always/never/keep" condition) and proves each one with a test or a short script, instead of
+  stopping as soon as the existing tests pass.
+- Self-review is now on by default: before finishing a change, the model reviews the diff against
+  your request in a fresh conversation, and the agent fixes what it finds.
+- New Self-review switch in the Infraon sidebar (LLM section). Hover the (i) icon to see the
+  trade-off measured on 40 coding tasks: accuracy 80.0% -> 83.3%, about 13 s -> 19 s and
+  75k -> 106k-126k tokens per task. Turn it off to save time and tokens.
+- Against Cline on the same model and tasks: 73.3% vs 88.3% in 0.34.0; with 0.35.0 both scored 83.3%
+  in the same run.
 
 New in 0.34.0: updates in the sidebar, with clear errors
 - New Updates section in the Infraon sidebar: your version, whether an update is available, when it

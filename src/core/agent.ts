@@ -15,9 +15,11 @@
  *                      then becomes a check that must pass before the turn ends
  *   snippet.ts         run_snippet, and the once-per-turn reminder to try changed source code with it before finishing
  *   shellTraps.ts      notes on PowerShell 5.1 traps in run_command output, and the once-per-turn probe-loop note
- *   requirements.ts    the request as a numbered checklist for the end-of-turn reminder; confirming a question's answer
+ *   requestChecklist.ts  the request as a numbered checklist for the end-of-turn reminder; confirming a question's answer
  *   toolGroups.ts      the browser testing tools, whose specs are sent only once the model loads them with
  *                      load_tools, so they do not cost tokens on every request
+ *   requirements.ts    before a turn that changed code ends: the request's rules, quoted, each proven by a command that
+ *                      passed after the last change (record_requirements); reminds once for the list, once for the runs
  */
 import { ChatMessage, StreamResult, ToolCall, ToolSpec } from './llm';
 import { contextLimitFromError, isContextLengthError } from './modelInfo';
@@ -36,13 +38,14 @@ import { LoopGuard, withNudge } from './loopGuard';
 import { EDIT_STAT_TOOLS } from './editStats';
 import { AgentDeps, AgentUi, ApprovalRequest, QueuedInput, RunOptions, ToolRequest } from './agentContracts';
 import { selfReview, shouldSelfReview } from './selfReview';
+import { REQUIREMENTS_SPEC, REQUIREMENTS_TOOL, RequirementsState, acceptedMessage, validateRequirements } from './requirements';
 import { PlanFirstGate, planFirstActive, planFirstMessage } from './planFirst';
 import { DIAGNOSE_FIRST_REMINDER, DIAGNOSIS_SPEC, DIAGNOSIS_TOOL, DiagnosisState, MAX_HOLDS, SNIPPET_ID, evaluateDiagnosis, holdMessage, isReproductionPath, looksLikeBugReport, reproCheck, rerunHint, verdictMessage } from './diagnosis';
 import { CHECK_OUTPUT_CHARS, CheckCommand, DOC_FILE, NOT_RUN, checkFailureMessage, checkLabel, checkRoundsFor, commandKey, checksPromptSection, digestCheckOutput, exitCodeOf, narrowCheck, narrowedLabel, sameDigest, scopeChecks } from './checks';
 import { findTestFiles } from './verify';
 import { TRY_IT_MESSAGE, changedSource } from './snippet';
 import { MANY_PROBES, PROBE_LOOP_NOTE } from './shellTraps';
-import { CHECKLIST_MESSAGE, CONFIRM_ANSWER_MESSAGE, checklistText, looksLikeQuestion, requirementList } from './requirements';
+import { CHECKLIST_MESSAGE, CONFIRM_ANSWER_MESSAGE, checklistText, looksLikeQuestion, requirementList } from './requestChecklist';
 
 const SNIPPET_TOOL = 'run_snippet';
 import { LOAD_TOOLS, deferredGroups, groupsUsedIn, loadToolsSpec, parseLoadArgs } from './toolGroups';
@@ -115,6 +118,10 @@ export class Agent {
 
   /** The bug fix in progress, when diagnose-first locks source edits (diagnosis.ts); may span turns. */
   private diag?: DiagnosisState;
+  /** This turn's requirement checklist (requirements.ts); undefined when the setting is off or for a sub-agent. */
+  private reqs?: RequirementsState;
+  /** What the user asked in this turn (the message and anything sent mid-turn): quotes are checked against it. */
+  private turnRequestText = '';
 
   constructor(protected deps: AgentDeps) {}
 
@@ -381,7 +388,8 @@ export class Agent {
     const diagnosis = this.diag && !this.deps.subagent ? [DIAGNOSIS_SPEC] : [];
     // Offered only once a result was cleared, so chats that never clear one do not pay for its definition.
     const recall = hasClearedResults(this.history) ? [RECALL_SPEC] : [];
-    return [...specs, TODO_SPEC, ...diagnosis, ...recall, ...(skill ? [skill] : []), ...delegation, ...(mode === 'plan' ? [PLAN_SPEC] : [])];
+    const requirements = this.reqs && mode !== 'plan' ? [REQUIREMENTS_SPEC] : [];
+    return [...specs, TODO_SPEC, ...diagnosis, ...requirements, ...recall, ...(skill ? [skill] : []), ...delegation, ...(mode === 'plan' ? [PLAN_SPEC] : [])];
   }
 
   /** `display` is the text shown in the UI when `userText` was expanded (e.g. @file attachments). */
@@ -407,6 +415,8 @@ export class Agent {
     const content = `${userText}${active ? `\n\n(Active editor file: ${active})` : ''}${lockNote}`;
     const shown = display ?? (content !== userText ? userText : undefined);
     this.history.push({ role: 'user', content, ...(shown && shown !== content ? { display: shown } : {}), at: Date.now() });
+    this.turnRequestText = userText;
+    this.reqs = !this.deps.subagent && this.deps.requirements?.() ? new RequirementsState() : undefined;
     this.abort = new AbortController();
     const { signal } = this.abort;
     const run: RunOptions = { ...opts };
@@ -583,7 +593,7 @@ export class Agent {
             continue;
           }
           // Source code changed and nothing called it since: existing tests passing is weak evidence (snippet.ts).
-          // With the request as a numbered checklist, so a several-part request gets every part checked (requirements.ts).
+          // With the request as a numbered checklist, so a several-part request gets every part checked (requestChecklist.ts).
           const request = this.turnRequest(turn);
           const tryIt = !triedNudged && !checksUnresolved ? this.tryItNeed(run, request) : undefined;
           if (tryIt) {
@@ -598,6 +608,15 @@ export class Agent {
             ui.info('Asking the agent to confirm its answer from the code before finishing.');
             this.history.push({ role: 'user', content: CONFIRM_ANSWER_MESSAGE, display: 'Asked to confirm the answer' });
             continue;
+          }
+          // A turn that changed code: the request's rules must be listed and each proven after the last change (requirements.ts).
+          if (this.reqs && run.mode !== 'plan' && !checksUnresolved && this.changedCode()) {
+            const nudge = this.reqs.nextNudge();
+            if (nudge) {
+              ui.info(`${nudge.display}.`);
+              this.history.push({ role: 'user', content: nudge.content, display: nudge.display });
+              continue;
+            }
           }
           // Once per turn that changed files: a fresh-context review of the diff; issues go back to the model (selfReview.ts).
           if (!reviewed && !checksUnresolved && shouldSelfReview(this.deps.selfReview?.(), run.effort, run.mode, !!this.deps.subagent, this.track.abs.size)) {
@@ -747,6 +766,12 @@ export class Agent {
       this.track.changed.add(this.displayPath(abs));
     }
     this.track.verified = [];
+    this.reqs?.changed();
+  }
+
+  /** Whether this turn changed anything besides documentation (a tool name stands for a change with no path). */
+  private changedCode(): boolean {
+    return [...this.track.changed].some((f) => !DOC_FILE.test(f));
   }
 
   /** A path for the summary: relative to the workspace root when inside it, with forward slashes. */
@@ -820,9 +845,11 @@ export class Agent {
         this.track.changed.add(this.displayPath(abs));
       } else { this.track.changed.add(name); }
       this.track.verified = [];
+      this.reqs?.changed();
       return true;
     }
     if (name === 'run_command' && typeof args.command === 'string' && !changedFiles) {
+      this.reqs?.noteRun(args.command, exitCodeOf(result));
       const label = commandKey(args.command, this.deps.root);
       this.track.verified = this.track.verified.filter((v) => v.label !== label);
       this.track.verified.push({ label, ok: exitCodeOf(result) === 0 });
@@ -848,7 +875,8 @@ export class Agent {
       : docsOnly ? `${files} (documentation only; no checks needed).`
         : `${files}. Not verified: no build, test, lint or diagnostics check ran after the last change.`;
     ui.verification?.({ changed: [...changed], checks: verified.map((v) => ({ ...v })) });
-    ui.info(summary);
+    const reqs = this.reqs?.summary();
+    ui.info(reqs ? `${summary}\n${reqs}` : summary);
   }
 
   /** The project's checks; sub-agents skip them (the parent checks the combined result). */
@@ -919,6 +947,7 @@ export class Agent {
     const items = [...this.queuedBuffer.splice(0), ...(this.pendingInput?.() ?? [])];
     if (!items.length) { return; }
     this.history.push({ role: 'user', content: queuedMessageText(items.map((q) => q.text)), display: items.map((q) => q.display).join('\n\n'), at: Date.now() });
+    this.turnRequestText += `\n\n${items.map((q) => q.text).join('\n\n')}`;
     ui.userInjected?.(items);
   }
 
@@ -1122,6 +1151,22 @@ export class Agent {
     return finish(verdict.status === 'accepted', verdictMessage(verdict));
   }
 
+  /** record_requirements: checks the quotes against the request and records the checklist (requirements.ts). */
+  private execRequirements(id: string, rawArgs: string, ui: AgentUi): string {
+    const finish = (ok: boolean, text: string): string => { ui.toolEnd(id, ok, text.slice(0, 4000)); return text; };
+    let args: unknown = {};
+    let parsed = true;
+    try { args = JSON.parse(rawArgs || '{}'); } catch { parsed = false; }
+    const n = Array.isArray((args as any)?.items) ? (args as any).items.length : 0;
+    ui.toolStart(id, REQUIREMENTS_TOOL, 'meta', rawArgs, `Recorded ${n} requirement${n === 1 ? '' : 's'}`);
+    if (!this.reqs) { return finish(false, 'ERROR: no requirement checklist is needed now. Continue the task.'); }
+    if (!parsed) { return finish(false, `ERROR: the arguments were not valid JSON. Call ${REQUIREMENTS_TOOL} again.`); }
+    const v = validateRequirements(args, this.turnRequestText);
+    if ('error' in v) { return finish(false, `ERROR: ${v.error}. Call ${REQUIREMENTS_TOOL} again with the full corrected list.`); }
+    this.reqs.record(v.items);
+    return finish(true, acceptedMessage(v.items, v.warnings));
+  }
+
   /** The reproduction as a check, while it failed before the fix: it must pass now. */
   private reproToRun(): CheckCommand | undefined {
     const d = this.diag;
@@ -1259,6 +1304,7 @@ export class Agent {
     if (name === QUESTION_TOOL) { return this.execQuestion(id, rawArgs, ui, signal); }
     if (name === TODO_TOOL) { return this.execTodo(id, rawArgs, ui); }
     if (name === DIAGNOSIS_TOOL) { return this.execDiagnosis(id, rawArgs, ui); }
+    if (name === REQUIREMENTS_TOOL) { return this.execRequirements(id, rawArgs, ui); }
     if (name === SKILL_TOOL && this.deps.skills) { return this.execSkill(id, rawArgs, ui); }
     if (name === LOAD_TOOLS) { return this.execLoadTools(id, rawArgs, ui); }
     if (name === RECALL_TOOL) { return this.execRecall(id, rawArgs, ui); }

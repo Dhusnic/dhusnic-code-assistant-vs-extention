@@ -6,5 +6,6 @@
     "timeoutSeconds": 600,
     "tags": ["api-change", "multi-file", "hidden-tests"],
     "difficulty": "medium",
-    "language": "javascript"
+    "language": "javascript",
+    "note": "The hidden test also calls fetchUsers(client) with no options. The prompt gives the signature without `= {}`, so it asks for slightly more than it states. Kept as a test of a good habit (an options object should default to {}); read a failure here with that in mind."
 }

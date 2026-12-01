@@ -5,7 +5,8 @@
  *                   [--history | --history-file <file>]
  *                   [--agent infraon|cline|both] [--cline <path>] [--cline-thinking <level>] [--native-sampling]
  *                   [--diagnose-first auto|off]   (the diagnose-first lock, diagnosis.ts; default auto, as for users)
- *                   [--self-review off|medium|high|always]   (the end-of-turn review, selfReview.ts; default medium, as for users)
+ *                   [--self-review off|medium|high|always]   (the end-of-turn review, selfReview.ts; default always, as for users)
+ *                   [--requirements on|off]   (infraonAssistant.requirementChecklist, requirements.ts; default off, as for users)
  *                   [--clear-old-results on|off]   (infraonAssistant.clearOldToolResults, compaction.ts; default off, as for users)
  *                   [--clear-finished on|off]   (infraonAssistant.clearFinishedRequests, compaction.ts; default off, as for users)
  *
@@ -17,6 +18,8 @@
  *
  * Every task runs in a fresh temp copy of eval/tasks/<task>/repo with the extension's real agent, tools and
  * automatic checks, in Auto-execute mode. Results go to eval-results/<timestamp>.json; logs sit next to them.
+ * The JSON is rewritten after every run (with "partial": true until the suite ends), so a suite cut short by a
+ * network failure or Ctrl+C keeps every finished run's numbers, tokens included.
  * --filter matches task names, tags, difficulty and language. Tasks whose toolchain (task.json "requires") is
  * missing here are skipped and listed. --history appends a one-line summary (date, extension version, model,
  * pass rate, per-task results, repeat count) to eval/results/history.jsonl, which git ignores; see eval/README.md.
@@ -32,22 +35,24 @@ import * as path from 'path';
 import { streamChat } from '../core/llm';
 import { NON_STANDARD_FIELDS, resolveSampling, samplingBody } from '../core/sampling';
 import { Effort, isEffort } from '../core/policy';
+import { SELF_REVIEW_DEFAULT, SelfReviewSetting } from '../core/selfReview';
 import { ClineConfig, clineLauncher, findCline, setupClineHome } from './cline';
 import { Meter, startMeter } from './meter';
-import { SelfReviewSetting } from '../core/selfReview';
-import { AgentKind, appendHistory, formatReport, historyEntry, runEval } from './runner';
+import { AgentKind, appendHistory, formatReport, historyEntry, RunResult, runEval } from './runner';
 import { findTasksDir, loadTasks, missingToolchains } from './tasks';
 
 interface Args {
   tasks?: string; filter?: string; model?: string; effort: Effort; repeat: number; keep: boolean; history?: string;
-  agents: AgentKind[]; cline?: string; clineThinking?: string; nativeSampling: boolean; diagnoseFirst?: 'auto' | 'off'; selfReview?: SelfReviewSetting; clearOldResults?: boolean; clearFinishedRequests?: boolean;
+  agents: AgentKind[]; cline?: string; clineThinking?: string; nativeSampling: boolean; diagnoseFirst?: 'auto' | 'off'; clearOldResults?: boolean; clearFinishedRequests?: boolean;
+  selfReview: SelfReviewSetting;
+  requirements: boolean;
 }
 
 /** Marks "use the default history file" until the tasks folder is known. */
 export const DEFAULT_HISTORY = '<default>';
 
 export function parseArgs(argv: string[]): Args | string {
-  const a: Args = { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false, selfReview: 'medium', diagnoseFirst: 'auto' };
+  const a: Args = { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false, selfReview: SELF_REVIEW_DEFAULT, requirements: false, diagnoseFirst: 'auto' };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const val = () => { const v = argv[++i]; if (v === undefined) { throw new Error(`${k} needs a value`); } return v; };
@@ -73,6 +78,7 @@ export function parseArgs(argv: string[]): Args | string {
         case '--clear-old-results': { const v = val(); if (v !== 'on' && v !== 'off') { return `--clear-old-results must be on or off (got ${v})`; } a.clearOldResults = v === 'on'; break; }
         case '--clear-finished': { const v = val(); if (v !== 'on' && v !== 'off') { return `--clear-finished must be on or off (got ${v})`; } a.clearFinishedRequests = v === 'on'; break; }
         case '--diagnose-first': { const v = val(); if (v !== 'auto' && v !== 'off') { return `--diagnose-first must be auto or off (got ${v})`; } a.diagnoseFirst = v; break; }
+        case '--requirements': { const v = val(); if (v !== 'on' && v !== 'off') { return `--requirements must be on or off (got ${v})`; } a.requirements = v === 'on'; break; }
         case '--help': case '-h': return 'help';
         default: return `unknown option ${k}`;
       }
@@ -83,7 +89,7 @@ export function parseArgs(argv: string[]): Args | string {
 
 const USAGE = 'Usage: npm run eval -- [--tasks <dir>] [--filter <regex>] [--model <id>] [--effort low|medium|high|max] [--repeat N] [--keep] [--history | --history-file <file>]\n'
   + '                    [--agent infraon|cline|both] [--cline <path to cline install>] [--cline-thinking none|low|medium|high|xhigh] [--native-sampling] [--diagnose-first auto|off]\n'
-  + '                    [--self-review off|medium|high|always] [--clear-old-results on|off] [--clear-finished on|off]';
+  + '                    [--self-review off|medium|high|always] [--requirements on|off] [--clear-old-results on|off] [--clear-finished on|off]';
 
 /** The extension version from the package.json above this file (out/eval or src/eval), or "unknown". */
 export function extensionVersion(start = __dirname): string {
@@ -148,16 +154,22 @@ async function main(): Promise<number> {
     ? { baseUrl: meter.url, apiKey: meter.agentKey, model, ...sampling, allowSelfSigned: false }
     : { baseUrl, apiKey, model, ...sampling, allowSelfSigned };
 
-  console.log(`Running ${tasks.length} task(s) × ${args.repeat} with ${model} (effort ${args.effort}${args.diagnoseFirst === 'auto' ? ', diagnose-first on' : ''}${args.selfReview && args.selfReview !== 'off' ? `, self-review ${args.selfReview}` : ''})${comparing ? ` for ${args.agents.join(' and ')}` : ''}\n`);
+  const file = path.join(outDir, `${stamp}.json`);
+  const startedAt = new Date().toISOString();
+  const savePartial = (runs: RunResult[]) => {
+    try { fs.writeFileSync(file, `${JSON.stringify({ startedAt, model, effort: args.effort, repeat: args.repeat, agents: args.agents, partial: true, runs }, null, 2)}\n`); } catch { /* the final write reports problems */ }
+  };
+  console.log(`Running ${tasks.length} task(s) × ${args.repeat} with ${model} (effort ${args.effort}, self-review ${args.selfReview}, requirements ${args.requirements ? 'on' : 'off'}${args.diagnoseFirst === 'auto' ? ', diagnose-first on' : ''})${comparing ? ` for ${args.agents.join(' and ')}` : ''}\n`);
   let report;
   try {
     report = await runEval({
       tasks, effort: args.effort, repeat: args.repeat, keep: args.keep, logDir, print: (l) => console.log(l),
-      llmConfig, agents: args.agents, meter, cline, diagnoseFirst: args.diagnoseFirst, selfReview: args.selfReview, clearOldResults: args.clearOldResults, clearFinishedRequests: args.clearFinishedRequests,
+      llmConfig, agents: args.agents, meter, cline, diagnoseFirst: args.diagnoseFirst, selfReview: args.selfReview, requirements: args.requirements,
+      clearOldResults: args.clearOldResults, clearFinishedRequests: args.clearFinishedRequests,
+      onRun: (_r, runs) => savePartial(runs),
     }, { llm: streamChat });
     if (meter) { report.forcedSampling = meter.forced(); }
   } finally { await meter?.close(); }
-  const file = path.join(outDir, `${stamp}.json`);
   fs.writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
   console.log(`\n${formatReport(report)}\n\nResults: ${file}\nLogs:    ${logDir}`);
   if (args.history && !args.agents.includes('infraon')) { console.log('History: not written (only this extension\'s runs go into it).'); }

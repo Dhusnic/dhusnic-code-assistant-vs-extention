@@ -373,12 +373,18 @@
                         ],
                         "enumDescriptions": [
                             "Never review.",
-                            "Review at Medium, High and Max effort (default).",
+                            "Review at Medium, High and Max effort.",
                             "Review at High and Max effort only.",
-                            "Review at every effort level."
+                            "Review at every effort level (default)."
                         ],
-                        "default": "medium",
-                        "description": "Before finishing a request that changed files, the agent has the model review the diff against the request in a fresh conversation (one extra model call) and fixes what it finds. Runs at most once per request.",
+                        "default": "always",
+                        "description": "Before finishing a request that changed files, the agent has the model review the diff against the request in a fresh conversation (one extra model call) and fixes what it finds. Runs at most once per request. In the eval it raised the pass rate from 80.0% to 83.3% and took about 45% more time and tokens per task. Also switchable in the sidebar.",
+                        "order": 0
+                    },
+                    "infraonAssistant.requirementChecklist": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Before finishing a request that changed code, the agent records each requirement stated in the request (quoted word for word) with a command that proves it, and runs those checks after its last change. It is reminded once to write the list and once to run unproven checks; the summary says which requirements were proven. Off by default: in the eval it raised the pass rate on the weakest tasks from 70.0% to 76.7%, within run-to-run noise, at about 2.7x the tokens and 1.6x the time per task.",
                         "order": 0
                     },
                     "infraonAssistant.planFirst": {

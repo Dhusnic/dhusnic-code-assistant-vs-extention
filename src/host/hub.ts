@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { Agent, CheckCommand, DELEGATION_TOOLS, relatedTestsFor } from '../core/agent';
 import { detectVerifyCommands } from '../core/verify';
-import { parseSelfReviewSetting } from '../core/selfReview';
+import { SELF_REVIEW_DEFAULT, SELF_REVIEW_IMPACT, SelfReviewSetting, parseSelfReviewSetting } from '../core/selfReview';
 import { parsePlanFirstSetting } from '../core/planFirst';
 import { parseDiagnoseFirstSetting } from '../core/diagnosis';
 import { AgentType, BUILTIN_AGENT_TYPES, loadAgentTypes, toolsForType } from '../core/agentTypes';
@@ -542,7 +542,8 @@ export class Hub {
       limits: () => ({ maxIterations: this.cfg.get<number>('maxIterations', 1200), maxTokens: this.cfg.get<number>('maxOutputTokens', 0) }),
       snapshot: (turn, abs) => checkpoints.snapshot(turn, abs),
       restore: (turn) => checkpoints.restore(turn),
-      selfReview: sub ? undefined : () => parseSelfReviewSetting(this.cfg.get<string>('selfReview', 'medium')),
+      selfReview: sub ? undefined : () => this.selfReviewSetting(),
+      requirements: sub ? undefined : () => this.cfg.get<boolean>('requirementChecklist', false) === true,
       planFirst: sub ? undefined : () => parsePlanFirstSetting(this.cfg.get<string>('planFirst', 'max')),
       diagnoseFirst: sub ? undefined : () => parseDiagnoseFirstSetting(this.cfg.get<string>('diagnoseFirst', 'auto')),
       original: (turn, abs) => checkpoints.originalIn(turn, abs),
@@ -766,7 +767,23 @@ export class Hub {
       contextWindow: this.contextWindow(), running, queued: this.manager.snapshot().flatMap((s) => s.agents).filter((a) => a.status === 'queued').length,
       maxConcurrent: this.cfg.get<number>('maxConcurrentAgents', 4), usage: this.usage.summary(),
       mcp: this.mcp.status().map((s) => ({ name: s.name, status: s.status, tools: s.tools })),
+      selfReview: { setting: this.selfReviewSetting(), impact: SELF_REVIEW_IMPACT },
     };
+  }
+
+  /** infraonAssistant.selfReview as the agent uses it (selfReview.ts). */
+  selfReviewSetting(): SelfReviewSetting { return parseSelfReviewSetting(this.cfg.get<string>('selfReview', SELF_REVIEW_DEFAULT)); }
+
+  /**
+   * The sidebar's Self-review switch: on is "always", off is "off". Writes where the effective value comes from
+   * (folder, workspace, else user settings), so a workspace override cannot silently undo the switch.
+   */
+  async setSelfReview(on: boolean): Promise<void> {
+    const value: SelfReviewSetting = on ? 'always' : 'off';
+    const i = this.cfg.inspect<string>('selfReview');
+    const target = i?.workspaceFolderValue !== undefined ? vscode.ConfigurationTarget.WorkspaceFolder
+      : i?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+    await this.cfg.update('selfReview', value, target);
   }
 
   /**

@@ -119,7 +119,8 @@ test('eval runner: a run that fixes the bug passes, with stats and a log', async
     text('Fixed both off-by-one bugs.'),
   ]);
   const lines: string[] = [];
-  const rep = await runEval({ tasks: [task('fix-off-by-one')], llmConfig: CFG, effort: 'medium', logDir, print: (l) => lines.push(l) }, { llm: fake.llm });
+  // Self-review and the requirement checklist off: this test counts the scripted calls exactly (both are covered below).
+  const rep = await runEval({ tasks: [task('fix-off-by-one')], llmConfig: CFG, effort: 'medium', logDir, print: (l) => lines.push(l), selfReview: 'off', requirements: false }, { llm: fake.llm });
   const r = rep.runs[0];
   assert.equal(r.passed, true, `${r.reason}\n${fs.readFileSync(r.logFile, 'utf8')}`);
   assert.equal(r.reason, 'passed');
@@ -131,8 +132,41 @@ test('eval runner: a run that fixes the bug passes, with stats and a log', async
   assert.ok((r.toolCalls.run_command ?? 0) >= 1, 'the automatic project checks ran');
   assert.deepEqual(rep.summary, { tasks: 1, runs: 1, passed: 1, passRate: 1, perTask: { 'fix-off-by-one': { passed: 1, runs: 1 } }, tokens: { prompt: 400, completion: 40, cached: 0 } });
   assert.match(fs.readFileSync(r.logFile, 'utf8'), /RESULT: PASS/);
+  assert.match(fs.readFileSync(r.logFile, 'utf8'), /usage: 4 LLM calls, 400 tokens in, \d+ tokens out, [\d.]+ s/, 'the log records the run\'s usage');
+  assert.equal(r.failure, undefined);
   assert.ok(lines.some((l) => /PASS/.test(l)));
   assert.match(formatReport(rep), /Overall: 1\/1 runs passed \(100%\)/);
+
+  // By default (as in the extension) the run that changed a file gets a self-review: one more model call.
+  const again = scripted([
+    call('read_file', { path: 'src/paginate.js' }, 'r1'),
+    call('write_file', { path: 'src/paginate.js', content: PAGINATE_FIXED }, 'w1'),
+    text('Fixed both off-by-one bugs.'),
+    text('Tried it.'),
+    text('LGTM'),
+  ]);
+  const byDefault = (await runEval({ tasks: [task('fix-off-by-one')], llmConfig: CFG, effort: 'medium', logDir: await tmpDir(), requirements: false }, { llm: again.llm })).runs[0];
+  assert.equal(byDefault.passed, true, byDefault.reason);
+  assert.equal(byDefault.llmCalls, 5, 'the try-it reminder, then the default reviews the change once');
+});
+
+test('eval runner: with the checklist on, the agent records the requirements and proves them before it finishes', async () => {
+  const check = `node -e "const assert=require('assert'); const { paginate } = require('./src/paginate'); assert.deepStrictEqual(paginate([1,2,3,4,5], 1, 2), [1,2]); assert.deepStrictEqual(paginate([1,2,3,4,5], 3, 2), [5])"`;
+  const fake = scripted([
+    call('read_file', { path: 'src/paginate.js' }, 'r1'),
+    call('write_file', { path: 'src/paginate.js', content: PAGINATE_FIXED }, 'w1'),
+    text('Fixed both off-by-one bugs.'),
+    text('Tried it.'), // the answer to the reminder to try the change (snippet.ts), which comes before the checklist's
+    call('record_requirements', { items: [{ quote: 'Pages are numbered from 1', expect: 'page 1 is the first two items, page 3 the last one', check }] }, 'q1'),
+    call('run_command', { command: check }, 'x1'),
+    text('Every requirement is proven.'),
+  ]);
+  const r = (await runEval({ tasks: [task('fix-off-by-one')], llmConfig: CFG, effort: 'medium', logDir: await tmpDir(), selfReview: 'off', requirements: true }, { llm: fake.llm })).runs[0];
+  const log = fs.readFileSync(r.logFile, 'utf8');
+  assert.equal(r.passed, true, `${r.reason}\n${log}`);
+  assert.equal(r.llmCalls, 7, 'the try-it reminder, one reminder for the checklist, then the check runs');
+  assert.match(log, /info: Asked for the requirement checklist\./);
+  assert.match(log, /Requirements: 1\/1 proven after the last change\./);
 });
 
 test('eval runner: editing the protected tests to make them pass is a failure', async () => {
@@ -148,11 +182,31 @@ test('eval runner: editing the protected tests to make them pass is a failure', 
 
 test('eval runner: an agent that does nothing fails, repeat counts every run', async () => {
   const fake = scripted([text('I looked at it.')]);
-  const rep = await runEval({ tasks: [task('bug-no-test')], llmConfig: CFG, effort: 'low', repeat: 2, logDir: await tmpDir() }, { llm: fake.llm });
+  const seen: number[] = [];
+  const rep = await runEval({ tasks: [task('bug-no-test')], llmConfig: CFG, effort: 'low', repeat: 2, logDir: await tmpDir(), onRun: (_r, runs) => seen.push(runs.length) }, { llm: fake.llm });
   assert.equal(rep.runs.length, 2);
+  assert.deepEqual(seen, [1, 2], 'onRun sees every run as it finishes');
   assert.deepEqual(rep.runs.map((r) => r.reason), ['check failed', 'check failed']);
   assert.equal(rep.summary.passRate, 0);
-  assert.match(formatReport(rep), /bug-no-test\s+0\/2/);
+  const report = formatReport(rep);
+  assert.match(report, /bug-no-test\s+0\/2/);
+  // Each failed run names its first failing test, in the result, the log and the report.
+  const f = rep.runs[0].failure;
+  assert.ok(f?.test && f.message, `failure recorded: ${JSON.stringify(f)}`);
+  assert.match(fs.readFileSync(rep.runs[0].logFile, 'utf8'), /FIRST FAILURE: /);
+  assert.match(report, /Failures:\n {2}bug-no-test run 1: check failed — /);
+  assert.match(report, /Pass rate per repeat: 0\.0%, 0\.0% \(range 0\.0 pts; one task = 100\.0 pts\)/);
+});
+
+test('eval: a task note is validated, carried into the report and shown when the task fails', async () => {
+  const dir = await tmpDir();
+  assert.ok(validateTask({ name: 'n', prompt: 'p', check: 'c', note: '' }, dir).some((e) => /"note"/.test(e)));
+  assert.ok(task('api-options-object').note, 'api-options-object explains its stricter hidden test');
+  const fake = scripted([text('I looked at it.')]);
+  const noted = { ...task('bug-no-test'), note: 'A known gap.' };
+  const rep = await runEval({ tasks: [noted], llmConfig: CFG, effort: 'low', logDir: await tmpDir() }, { llm: fake.llm });
+  assert.deepEqual(rep.notes, { 'bug-no-test': 'A known gap.' });
+  assert.match(formatReport(rep), /Notes on failed tasks:\n {2}bug-no-test: A known gap\./);
 });
 
 test('eval runner: the time limit cancels a stuck agent', async () => {
@@ -174,9 +228,9 @@ test('eval runner: an LLM error is recorded, and the repo is still graded', asyn
 /* ------------------------------------------------------------------ CLI arguments */
 
 test('eval CLI: arguments', () => {
-  assert.deepEqual(parseArgs([]), { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false, selfReview: 'medium', diagnoseFirst: 'auto' });
+  assert.deepEqual(parseArgs([]), { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false, selfReview: 'always', requirements: false, diagnoseFirst: 'auto' });
   assert.deepEqual(parseArgs(['--filter', 'rename', '--effort', 'high', '--repeat', '3', '--keep', '--model', 'qwen']),
-    { effort: 'high', repeat: 3, keep: true, filter: 'rename', model: 'qwen', agents: ['infraon'], nativeSampling: false, selfReview: 'medium', diagnoseFirst: 'auto' });
+    { effort: 'high', repeat: 3, keep: true, filter: 'rename', model: 'qwen', agents: ['infraon'], nativeSampling: false, selfReview: 'always', requirements: false, diagnoseFirst: 'auto' });
   assert.match(String(parseArgs(['--effort', 'huge'])), /--effort must be/);
   assert.match(String(parseArgs(['--repeat', '0'])), /--repeat must be/);
   assert.match(String(parseArgs(['--filter'])), /needs a value/);
