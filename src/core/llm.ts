@@ -23,6 +23,11 @@ export interface ChatMessage {
   display?: string;
   /** UI-only: when the user sent this message (epoch ms). Set on messages the user typed, not on automatic ones. */
   at?: number;
+  /**
+   * Never sent to the LLM: what this message held before compaction shortened it (a tool result's text, or tool-call
+   * arguments by call id), so the UI still shows it and recall_result can hand a cleared result back.
+   */
+  original?: { content?: string; args?: Record<string, string> };
 }
 export interface ToolSpec { type: 'function'; function: { name: string; description: string; parameters: object } }
 
@@ -35,7 +40,16 @@ export interface LlmConfig {
 }
 
 export const DEFAULT_IDLE_TIMEOUT_MS = 180_000;
-export interface TokenUsage { prompt: number; completion: number }
+/** `cached`: prompt tokens the server answered from its prefix cache, when it reports them (absent otherwise). */
+export interface TokenUsage { prompt: number; completion: number; cached?: number }
+
+/** Reads an OpenAI-style usage object. Cached prompt tokens: OpenAI/vLLM `prompt_tokens_details.cached_tokens`, DeepSeek `prompt_cache_hit_tokens`. */
+export function parseUsage(u: any): TokenUsage {
+  const usage: TokenUsage = { prompt: u?.prompt_tokens ?? 0, completion: u?.completion_tokens ?? 0 };
+  const cached = u?.prompt_tokens_details?.cached_tokens ?? u?.prompt_cache_hit_tokens;
+  if (typeof cached === 'number' && Number.isFinite(cached) && cached >= 0) { usage.cached = cached; }
+  return usage;
+}
 export interface StreamResult {
   content: string; toolCalls: ToolCall[]; usage?: TokenUsage;
   /** Why the model stopped: "stop", "tool_calls", or "length" when it hit the output-token limit. */
@@ -90,8 +104,8 @@ export function requestOptions(cfg: LlmConfig, url: URL, method: string, bodyLen
   };
 }
 
-export const stripUiFields = (messages: ChatMessage[]): Omit<ChatMessage, 'display' | 'at'>[] =>
-  messages.map(({ display: _display, at: _at, ...m }) => m);
+export const stripUiFields = (messages: ChatMessage[]): Omit<ChatMessage, 'display' | 'at' | 'original'>[] =>
+  messages.map(({ display: _display, at: _at, original: _original, ...m }) => m);
 
 export const streamChatOnce: LlmFn = (cfg, messages, tools, onToken, signal, onToolProgress, onEvent) => {
   const url = endpoint(cfg, '/chat/completions');
@@ -157,7 +171,7 @@ export const streamChatOnce: LlmFn = (cfg, messages, tools, onToken, signal, onT
           if (data === '[DONE]') { continue; }
           try {
             const obj = JSON.parse(data);
-            if (obj.usage) { usage = { prompt: obj.usage.prompt_tokens ?? 0, completion: obj.usage.completion_tokens ?? 0 }; }
+            if (obj.usage) { usage = parseUsage(obj.usage); }
             if (obj.choices?.[0]?.finish_reason) { finishReason = String(obj.choices[0].finish_reason); }
             const delta = obj.choices?.[0]?.delta;
             if (!delta) { continue; }

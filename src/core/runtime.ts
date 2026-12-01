@@ -74,6 +74,8 @@ export class AgentRuntime {
   outcome?: 'completed' | 'failed' | 'cancelled';
   result?: string;
   cancelled = false;
+  /** Flag to prevent duplicate interruption messages on session reopen. */
+  interruptedLogged = false;
   /** Notifications from finished background sub-agents, delivered as the next turn. */
   inbox: InboxItem[] = [];
   /** Messages the user sent while this agent was working; handed to the model at its next step. */
@@ -295,10 +297,13 @@ export class SessionManager {
       rt.activity = rt.status === 'interrupted' ? 'Interrupted (VS Code closed while it was working)' : rt.status === 'error' ? `Error: ${rec.error ?? 'unknown'}` : 'Idle';
       rt.log = transcriptFromHistory(agent, this.deps.describeTool);
       if (rt.todos.length) { rt.log.push({ type: 'todos', items: JSON.parse(JSON.stringify(rt.todos)) }); }
-      if (rt.status === 'interrupted') { rt.log.push({ type: 'info', text: 'This agent was interrupted because VS Code closed while it was working. Send a message to continue.' }); }
       const u = agent.contextUsage();
       rt.usage = { used: u.used, limit: u.limit };
       s.agents.set(rec.id, rt);
+      if (rec.status === 'interrupted' && !rt.interruptedLogged) {
+        rt.log.push({ type: 'info', text: 'This agent was interrupted because VS Code closed while it was working. Send a message to continue.' });
+        rt.interruptedLogged = true;
+      }
     }
     if (loaded.warnings.length && s.agents.size) {
       [...s.agents.values()][0].log.push({ type: 'info', text: `Storage: ${loaded.warnings.join('; ')}`, error: true });

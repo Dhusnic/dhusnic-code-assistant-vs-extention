@@ -10,6 +10,8 @@ import { CodeIndex, formatCodeHits } from './codeSearch';
 import { reportNewErrors, takeBaseline } from './editDiagnostics';
 import type { SemanticRanker } from './hybridSearch';
 import { createFileOpsTools } from './fileOps';
+import { createSnippetTool } from './snippet';
+import { shellTrapNotes, withNotes } from './shellTraps';
 
 export { SKIP_DIRS, globToRegex, matchesGlob };
 
@@ -81,6 +83,24 @@ function searchScope(ctx: ToolCtx, p: unknown): { root: string; rel?: string; pr
 
 export const clip = (s: string, max = MAX_OUT): string =>
   (s.length > max ? `${s.slice(0, max)}\n...[truncated ${s.length - max} chars]` : s);
+
+/**
+ * Lines s..e (1-based) with line numbers, cut at a whole line once MAX_OUT is reached. A cut read ends with the lines
+ * it showed and the file's line count, so the model reads on from there instead of re-reading the start; compaction
+ * parses that note to know which lines the read covers.
+ */
+export function numberedLines(lines: string[], s: number, e: number): string {
+  let out = '';
+  let shown = s - 1;
+  for (let i = s; i <= e; i++) {
+    const line = `${i}\t${lines[i - 1]}`;
+    if (shown >= s && out.length + line.length + 1 > MAX_OUT) { break; }
+    out += (shown >= s ? '\n' : '') + line;
+    shown = i;
+  }
+  if (shown >= e) { return clip(out); }
+  return `${clip(out)}\n...[showing lines ${s}-${shown} of ${lines.length}; read the rest with start_line ${shown + 1}]`;
+}
 
 /** Lines worth keeping from the middle of long command output: they usually explain a failure. */
 const PROBLEM_LINE = /\b(error|errors|failed|failure|failing|fail|exception|traceback|panic|assert(ion)?|fatal|warning)\b|✗|✖|×|^\s*(at |File ")/i;
@@ -157,14 +177,28 @@ export const commandTimeoutMs = (seconds: unknown): number => {
 };
 
 export function runShell(command: string, ctx: ToolCtx, timeoutMs = 120000, cwd = ctx.root): Promise<string> {
+  const isWin = process.platform === 'win32';
+  return runProcess(isWin ? 'powershell.exe' : 'bash', isWin ? ['-NoProfile', '-NonInteractive', '-Command', command] : ['-lc', command], ctx, timeoutMs, cwd);
+}
+
+/**
+ * Runs a program without a shell and returns its combined output, clipped, ending with "[exit N]". Without `input`
+ * stdin is closed, so a program that waits for a password or a key press fails at once instead of hanging; with it,
+ * the text is written to stdin and stdin is closed (run_snippet passes its script this way).
+ */
+export function runProcess(file: string, args: string[], ctx: ToolCtx, timeoutMs: number, cwd: string, opts: { input?: string; env?: NodeJS.ProcessEnv } = {}): Promise<string> {
   return new Promise((resolve) => {
     const isWin = process.platform === 'win32';
-    // No input: a command that waits for a password or a key press fails at once instead of hanging.
-    // On POSIX the command gets its own process group so the whole tree can be stopped.
-    const p = spawn(isWin ? 'powershell.exe' : 'bash', isWin ? ['-NoProfile', '-NonInteractive', '-Command', command] : ['-lc', command], {
-      cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: !isWin,
+    // On POSIX the program gets its own process group so the whole tree can be stopped.
+    const p = spawn(file, args, {
+      cwd, stdio: [opts.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], windowsHide: true, detached: !isWin, env: opts.env,
     });
-    let out = '', note = '', done = false;
+    if (opts.input !== undefined && p.stdin) {
+      p.stdin.on('error', () => undefined); // the program may exit before reading everything
+      p.stdin.end(opts.input, 'utf8');
+    }
+    const out = new HeadTail();
+    let note = '', done = false;
     let grace: NodeJS.Timeout | undefined;
     const finish = (code: number | null) => {
       if (done) { return; }
@@ -172,7 +206,7 @@ export function runShell(command: string, ctx: ToolCtx, timeoutMs = 120000, cwd 
       clearTimeout(timer); clearTimeout(grace);
       ctx.signal.removeEventListener('abort', abort);
       // The exit line stays outside the clipping so it is always the last line the model sees.
-      resolve(`${clipOutput(`${out}${note}`)}\n[exit ${code}]`);
+      resolve(`${clipOutput(`${out.text()}${note}`)}\n[exit ${code}]`);
     };
     // Killing only the shell would leave its children (ssh.exe, servers, watchers) running and holding the output
     // open, so the call would never return. Stop the whole tree, then stop waiting shortly after.
@@ -190,13 +224,42 @@ export function runShell(command: string, ctx: ToolCtx, timeoutMs = 120000, cwd 
     const timer = setTimeout(() => stop(`\n[stopped after ${timeoutMs / 1000}s: the command and every process it started were ended. Run long tasks in the background (for example with run_in_terminal).]`), timeoutMs);
     const abort = () => stop('\n[cancelled]');
     ctx.signal.addEventListener('abort', abort, { once: true });
-    p.stdout.on('data', (d) => (out += d));
-    p.stderr.on('data', (d) => (out += d));
+    p.stdout?.on('data', (d) => out.push(String(d)));
+    p.stderr?.on('data', (d) => out.push(String(d)));
     // A child that outlives the shell can keep the pipes open, so 'exit' also ends the wait after a moment.
     p.on('exit', (code) => { if (!done) { setTimeout(() => finish(code), 1500); } });
     p.on('close', (code) => finish(code));
     p.on('error', (e) => { if (!done) { done = true; clearTimeout(timer); ctx.signal.removeEventListener('abort', abort); resolve(`ERROR: ${e.message}`); } });
   });
+}
+
+/** Characters of command output kept from the start and from the end while a command runs. */
+export const OUTPUT_KEEP_CHARS = 1_000_000;
+
+/**
+ * Command output as it streams in, keeping only the first and the last OUTPUT_KEEP_CHARS. A command that prints
+ * without end (a runaway loop) would otherwise grow one string until Node's string limit throws and the extension
+ * host crashes. The model sees at most MAX_OUT characters anyway (clipOutput), taken from the start and the end.
+ */
+export class HeadTail {
+  private head = '';
+  private tail = '';
+  private dropped = 0;
+  push(s: string): void {
+    if (this.head.length < OUTPUT_KEEP_CHARS) {
+      const room = OUTPUT_KEEP_CHARS - this.head.length;
+      this.head += s.slice(0, room);
+      s = s.slice(room);
+    }
+    if (!s) { return; }
+    this.tail += s;
+    if (this.tail.length > 2 * OUTPUT_KEEP_CHARS) { this.dropped += this.tail.length - OUTPUT_KEEP_CHARS; this.tail = this.tail.slice(-OUTPUT_KEEP_CHARS); }
+  }
+  text(): string {
+    const extra = Math.max(0, this.tail.length - OUTPUT_KEEP_CHARS);
+    const dropped = this.dropped + extra;
+    return dropped ? `${this.head}\n...[${dropped} characters of output omitted]...\n${this.tail.slice(extra)}` : this.head + this.tail;
+  }
 }
 
 /** Remembers the size and modification time of each file when the agent read it (per agent). */
@@ -376,7 +439,7 @@ export function createFsTools(opts: FsToolsOptions = {}): Tool[] {
   return [
     {
       kind: 'read',
-      spec: fnSpec('read_file', 'Read a text file. Optional 1-based line range.',
+      spec: fnSpec('read_file', 'Read a text file. Optional 1-based line range. Several files: one read_file call each, all in the same response.',
         { path: { type: 'string' }, start_line: { type: 'number' }, end_line: { type: 'number' } }, ['path']),
       describe: (a) => `Read ${a.path}`,
       async run(a, ctx) {
@@ -384,7 +447,7 @@ export function createFsTools(opts: FsToolsOptions = {}): Tool[] {
         const lines = (await fs.readFile(abs, 'utf8')).split('\n');
         await ctx.reads?.markRead(abs);
         const s = Math.max(1, a.start_line ?? 1), e = Math.min(lines.length, a.end_line ?? lines.length);
-        return clip(lines.slice(s - 1, e).map((l, i) => `${s + i}\t${l}`).join('\n'));
+        return numberedLines(lines, s, e);
       },
     },
     {
@@ -569,8 +632,15 @@ export function createFsTools(opts: FsToolsOptions = {}): Tool[] {
         const out = await runShell(a.command, ctx, commandTimeoutMs(a.timeout_seconds), cwd);
         indexFor(ctx.root).invalidate();
         if (!samePath(cwd, ctx.root)) { const r = rootOf(ctx, cwd); if (r) { indexFor(r.path).invalidate(); } }
-        return out;
+        // PowerShell 5.1 traps that make the output lie (UTF-16 redirects, mangled node -e quotes): say so (shellTraps.ts).
+        return withNotes(out, await shellTrapNotes(String(a.command), cwd));
       },
     },
+    withInvalidate(createSnippetTool(), (root) => indexFor(root).invalidate()),
   ];
+}
+
+/** A snippet can write files like a command can, so the search index is refreshed after it runs. */
+function withInvalidate(tool: Tool, invalidate: (root: string) => void): Tool {
+  return { ...tool, async run(a, ctx) { try { return await tool.run(a, ctx); } finally { invalidate(ctx.root); } } };
 }

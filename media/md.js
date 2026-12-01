@@ -110,6 +110,66 @@
     return esc(s).replace(/(^|[\s([])(https?:\/\/[^\s<]*[^\s<.,;:!?)\]'])/g, (_, pre, href) => `${pre}${link(href, href)}`);
   }
 
-  const api = { md, inline, esc, autolink, cells, isRow, isSep };
+  /**
+   * Repairs the flowchart mistakes models make most often, tried only after mermaid rejects the original:
+   * a node label split over several lines is joined with <br/>, and an unquoted node or edge label is put in double
+   * quotes, so ( ) { } : ; # inside it stop being read as syntax. Other diagram types are returned unchanged.
+   */
+  const SHAPES = [['[[', ']]'], ['[(', ')]'], ['((', '))'], ['([', '])'], ['{{', '}}'], ['[', ']'], ['(', ')'], ['{', '}']];
+  const SKIP_LINE = /^\s*(%%|style\b|classDef\b|class\b|click\b|linkStyle\b|subgraph\b|end\b|direction\b)/;
+  function fixMermaid(src) {
+    const lines = String(src).replace(/\r\n?/g, '\n').split('\n');
+    const head = lines.find((l) => l.trim() && !l.trim().startsWith('%%')) || '';
+    if (!/^\s*(graph|flowchart)\b/i.test(head)) { return src; }
+    const opens = (l) => { let d = 0; for (const c of l.replace(/"[^"]*"/g, '')) { if ('[({'.includes(c)) { d++; } else if ('])}'.includes(c)) { d--; } } return d; };
+    const joined = [];
+    for (let i = 0; i < lines.length; i++) {
+      let line = lines[i];
+      if (!SKIP_LINE.test(line)) {
+        while (opens(line) > 0 && i + 1 < lines.length) {
+          const next = lines[++i].trim();
+          line = /(<br\s*\/?>|\[|\(|\{)\s*$/i.test(line) || !next || /^[\])}]/.test(next) ? `${line}${next}` : `${line}<br/>${next}`;
+        }
+      }
+      joined.push(line);
+    }
+    // `subgraph "Testing"` takes the id Testing, so a node named Testing inside it would be its own parent.
+    const word = (l) => (l.match(/^\s*subgraph\s+"?(\w+)"?\s*$/) || [])[1];
+    const clash = (id) => joined.some((l) => !/^\s*subgraph\b/.test(l) && new RegExp(`(^|[^\\w"])${id}([^\\w"]|$)`).test(l.replace(/"[^"]*"/g, '')));
+    return joined.map((line) => {
+      const id = word(line);
+      if (id && clash(id)) { return line.replace(/subgraph\s+.*$/, `subgraph ${id}_group["${id}"]`); }
+      return SKIP_LINE.test(line) ? line : quoteLine(line);
+    }).join('\n');
+  }
+  function quoteLine(line) {
+    let out = '', i = 0;
+    const q = (t) => `"${t.trim().replace(/"/g, '#quot;')}"`;
+    while (i < line.length) {
+      const c = line[i];
+      if (c === '"') { const j = line.indexOf('"', i + 1); const end = j < 0 ? line.length : j + 1; out += line.slice(i, end); i = end; continue; }
+      if (c === '|' && /(--|==|-\.)[->ox]?\s*$|[->]\s*$/.test(out)) {
+        const j = line.indexOf('|', i + 1);
+        if (j > i) { const t = line.slice(i + 1, j); out += t.trim().startsWith('"') ? `|${t}|` : `|${q(t)}|`; i = j + 1; continue; }
+      }
+      const shape = /\w$/.test(out) && SHAPES.find(([o]) => line.startsWith(o, i));
+      if (shape) {
+        const [o, cl] = shape;
+        let d = 0, j = i;
+        for (; j < line.length; j++) {
+          if (line.startsWith(o, j)) { d++; j += o.length - 1; } else if (line.startsWith(cl, j)) { d--; if (d === 0) { break; } j += cl.length - 1; }
+        }
+        if (j < line.length) {
+          const inner = line.slice(i + o.length, j);
+          const kept = inner.trim().startsWith('"') || /^[/\\]/.test(inner) || !inner.trim();
+          out += o + (kept ? inner : q(inner)) + cl; i = j + cl.length; continue;
+        }
+      }
+      out += c; i++;
+    }
+    return out;
+  }
+
+  const api = { md, inline, esc, autolink, cells, isRow, isSep, fixMermaid };
   if (typeof module !== 'undefined' && module.exports) { module.exports = api; } else { root.InfraonMd = api; }
 })(typeof window !== 'undefined' ? window : globalThis);

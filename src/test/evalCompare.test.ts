@@ -175,7 +175,7 @@ test('eval args: --self-review defaults to the extension default and accepts its
   const a = parseArgs(['--self-review', 'high']);
   assert.ok(typeof a !== 'string');
   assert.equal(a.selfReview, 'high');
-  assert.match(String(parseArgs(['--self-review', 'sometimes'])), /off, high or always/);
+  assert.match(String(parseArgs(['--self-review', 'sometimes'])), /off, medium, high or always/);
   assert.equal(d.requirements, false, 'the requirement checklist is off by default, as in the extension');
   assert.equal((parseArgs(['--requirements', 'on']) as any).requirements, true);
   assert.match(String(parseArgs(['--requirements', 'maybe'])), /on or off/);
@@ -183,7 +183,7 @@ test('eval args: --self-review defaults to the extension default and accepts its
 
 test('comparison report: per task and per agent, naming the tasks where the agents differ', () => {
   const run = (agent: 'infraon' | 'cline', task: string, passed: boolean, durationMs: number): RunResult => ({
-    agent, task, run: 1, passed, reason: passed ? 'passed' : 'check failed', durationMs, llmCalls: 4, promptTokens: 1000, completionTokens: 100,
+    agent, task, run: 1, passed, reason: passed ? 'passed' : 'check failed', durationMs, llmCalls: 4, promptTokens: 1000, completionTokens: 100, cachedTokens: 0,
     llmMs: durationMs / 2, avgFirstByteMs: 300, failedLlmCalls: 0, toolCalls: {}, filesChanged: [], checkOutput: '', logFile: '', timedOut: false,
   });
   const sum = (rs: RunResult[]) => ({

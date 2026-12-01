@@ -27,6 +27,12 @@ What the installer does
 - First install only: checks your key against the Infraon LLM gateway, then stores it in VS Code's
   encrypted storage.
 
+New in 0.37.0: shell commands you can copy, re-run and read in full
+- Commands the agent runs now show as a box with the command (IN) and a preview of its output (OUT).
+- Hover the box to copy the command, or to run it again yourself in a VS Code terminal (local
+  commands only; commands on remote servers can be copied).
+- Click the box to open the complete output in an editor tab.
+
 New in 0.35.0: more accurate changes, with a switch for self-review
 - Before finishing, the agent now lists every requirement in your request (each rule, edge case and
   "always/never/keep" condition) and proves each one with a test or a short script, instead of

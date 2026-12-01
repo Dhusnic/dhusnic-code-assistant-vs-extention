@@ -78,7 +78,7 @@
 
   async function copyText(text, btn) {
     try { await navigator.clipboard.writeText(text); } catch { const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); }
-    if (btn) { const old = btn.innerHTML; btn.innerHTML = btn.classList.contains('ma') ? ICON.check : 'Copied'; btn.classList.add('done'); setTimeout(() => { btn.innerHTML = old; btn.classList.remove('done'); }, 1200); }
+    if (btn) { const old = btn.innerHTML; btn.innerHTML = btn.classList.contains('ma') || btn.classList.contains('io-btn') ? ICON.check : 'Copied'; btn.classList.add('done'); setTimeout(() => { btn.innerHTML = old; btn.classList.remove('done'); }, 1200); }
   }
 
   /* ================================================================ mermaid */
@@ -92,7 +92,8 @@
       s.nonce = scriptNonce; s.src = document.body.dataset.mermaid;
       s.onload = () => {
         const dark = document.body.classList.contains('vscode-dark') || document.body.classList.contains('vscode-high-contrast');
-        window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark ? 'dark' : 'default', fontFamily: 'var(--vscode-font-family)' });
+        // suppressErrorRendering: on a syntax error mermaid would otherwise append its own error graphic to <body>.
+        window.mermaid.initialize({ startOnLoad: false, suppressErrorRendering: true, securityLevel: 'strict', theme: dark ? 'dark' : 'default', fontFamily: 'var(--vscode-font-family)' });
         resolve();
       };
       s.onerror = () => reject(new Error('the diagram library could not be loaded'));
@@ -109,6 +110,12 @@
       const err = document.createElement('div'); err.className = 'mermaid-err'; err.textContent = `Diagram could not be rendered: ${entry.error}`;
       src.before(err); return;
     }
+    if (entry.fixed) {
+      // The model's source had syntax errors that fixMermaid repaired: Copy, Source and the viewer use the repaired text.
+      block.setAttribute('data-src', entry.fixed);
+      src.querySelector('code').textContent = entry.fixed;
+      const note = block.querySelector('.bar span'); note.textContent = 'mermaid · syntax auto-fixed'; note.title = 'The original diagram had syntax errors (such as unquoted labels); they were repaired to draw it.';
+    }
     const box = document.createElement('div'); box.className = 'mermaid-svg'; box.innerHTML = entry.svg; box.title = 'Double-click to maximize';
     box.ondblclick = () => openViewer(entry.svg, block.getAttribute('data-src'));
     src.style.display = 'none'; src.before(box);
@@ -117,6 +124,25 @@
     const max = document.createElement('button'); max.className = 'icon-btn'; max.innerHTML = `${ICON.expand} Maximize`; max.title = 'Open full screen with pan & zoom';
     max.onclick = () => openViewer(entry.svg, block.getAttribute('data-src'));
     bar.append(toggle, max);
+  }
+  /** Removes the scratch elements mermaid leaves in <body> when a render fails. */
+  const dropScratch = (id) => { for (const x of [id, `d${id}`, `i${id}`]) { const el = document.getElementById(x); if (el && !el.closest('.mermaid-svg')) { el.remove(); } } };
+  async function tryRender(src) {
+    const id = `mmd-${++mermaidSeq}`;
+    try { return { svg: (await window.mermaid.render(id, src)).svg }; } catch (e) {
+      dropScratch(id);
+      // Keep mermaid's pointer lines ("...ITSM (Tickets" / "---^"), not just "Parse error on line 31:".
+      return { error: String((e && e.message) || e).split('\n').slice(0, 4).join('\n') };
+    }
+  }
+  /** Draws the source as written; when mermaid rejects it, retries once with the common model mistakes repaired. */
+  async function drawMermaid(src) {
+    const first = await tryRender(src);
+    if (first.svg) { return first; }
+    const fixed = window.InfraonMd.fixMermaid(src);
+    if (fixed === src) { return first; }
+    const second = await tryRender(fixed);
+    return second.svg ? { svg: second.svg, fixed } : first;
   }
   function renderMermaid(root) {
     if (!root || !root.querySelector('.mermaid-block[data-complete="1"]:not([data-rendered])')) { return; }
@@ -132,8 +158,7 @@
       if (hit && hit !== 'pending') { placeSvg(block, hit); return; }
       if (hit === 'pending') { return; }
       mermaidCache.set(src, 'pending');
-      window.mermaid.render(`mmd-${++mermaidSeq}`, src)
-        .then(({ svg }) => ({ svg }), (e) => ({ error: String((e && e.message) || e).split('\n')[0] }))
+      drawMermaid(src)
         .then((entry) => {
           mermaidCache.set(src, entry);
           document.querySelectorAll('.mermaid-block[data-complete="1"]:not([data-rendered])').forEach((b) => { if (b.getAttribute('data-src') === src) { placeSvg(b, entry); } });
@@ -336,23 +361,62 @@
     if (!replaying) { scroll(); }
   }
 
+  /* ---------- shell commands: an IN/OUT box (copy or re-run the command; click to open the full output in a tab) ---------- */
+  // Local commands can be re-run in a VS Code terminal; remote_exec runs on a server, so it is copy-only.
+  const CMD_TOOLS = { run_command: { local: true }, remote_exec: { local: false } };
+  const PLAY = '<svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M4.5 2.8v10.4L13 8z"/></svg>';
+  function commandOf(m) {
+    if (!CMD_TOOLS[m.name]) { return null; }
+    let a = {};
+    try { a = JSON.parse(m.args || '{}') || {}; } catch { return null; }
+    const command = typeof a.command === 'string' ? a.command.trim() : '';
+    return command ? { command, cwd: typeof a.cwd === 'string' ? a.cwd : '', server: typeof a.server === 'string' ? a.server : '', local: CMD_TOOLS[m.name].local } : null;
+  }
+  function cmdHtml(c) {
+    const where = c.server ? `on ${c.server}` : c.cwd ? `in ${c.cwd}` : '';
+    return `<div class="io" title="Click to open the full output in an editor tab">
+      <div class="io-row in"><span class="io-k">IN</span><div class="io-v"><pre class="io-cmd">${esc(c.command)}</pre>${where ? `<div class="io-where">${esc(where)}</div>` : ''}</div>
+        <span class="io-acts"><button class="io-btn" data-io="copy" title="Copy command">${ICON.copy}</button>${c.local ? `<button class="io-btn" data-io="run" title="Run this command in a terminal">${PLAY}</button>` : ''}</span></div>
+      <div class="io-row out"><span class="io-k">OUT</span><div class="io-v"><pre class="io-out"><span class="muted">Running…</span></pre></div></div>
+    </div>`;
+  }
   function toolStart(m) {
     if (m.name === 'todo_write') { return; }   // represented by the task-list card
     cur = null; clearEmpty();
     const d = document.createElement('details');
+    const c = m.diff ? null : commandOf(m);
     // Edit-kind tools (file writes and edits) finish with a pen instead of a tick, so changes stand out from reads.
-    d.className = `tool running${m.name === 'agent' ? ' agent-tool' : ''}${m.kind === 'edit' ? ' edit' : ''}`; d.id = `t-${m.id}`;
+    d.className = `tool running${m.name === 'agent' ? ' agent-tool' : ''}${m.kind === 'edit' ? ' edit' : ''}${c ? ' cmd' : ''}`; d.id = `t-${m.id}`;
     const stat = m.diff ? ` <span class="muted">+${m.diff.added} −${m.diff.removed}</span>` : '';
-    d.innerHTML = `<summary><span class="status"></span><span class="label">${esc(m.detail || m.name)}${stat}</span></summary>${m.diff ? diffHtml(m.diff) : `<pre>${esc(m.args || '')}</pre>`}`;
+    d.innerHTML = `<summary><span class="status"></span><span class="label">${esc(m.detail || m.name)}${stat}</span></summary>${m.diff ? diffHtml(m.diff) : c ? cmdHtml(c) : `<pre>${esc(m.args || '')}</pre>`}`;
+    if (c) { d._cmd = c; }
     if (m.name === 'agent') { d.open = true; }
     host().appendChild(d); scroll();
   }
   function toolEnd(m) {
     const d = $(`t-${m.id}`); if (!d) { return; }
     d.classList.remove('running'); d.classList.add(m.ok ? 'ok' : 'fail');
-    if (m.result) { d.insertAdjacentHTML('beforeend', `<pre class="result">${esc(m.result)}</pre>`); }
+    const out = d.querySelector('.io-out');
+    if (out) {
+      d._cmd.output = m.result || '';
+      out.textContent = m.result || '(no output)';
+      out.classList.toggle('empty', !m.result);
+      // Only offer "click to see all" when the preview is actually cut off.
+      requestAnimationFrame(() => { out.closest('.io-row').classList.toggle('clipped', out.scrollHeight > out.clientHeight + 2); });
+    } else if (m.result) { d.insertAdjacentHTML('beforeend', `<pre class="result">${esc(m.result)}</pre>`); }
     if (d.classList.contains('agent-tool')) { d.open = false; }
   }
+  log.addEventListener('click', (e) => {
+    const box = e.target.closest('.tool.cmd .io'); if (!box) { return; }
+    const d = box.closest('.tool.cmd'), c = d._cmd; if (!c) { return; }
+    e.preventDefault(); e.stopPropagation();
+    const b = e.target.closest('[data-io]');
+    if (b && b.dataset.io === 'copy') { copyText(c.command, b); return; }
+    if (b && b.dataset.io === 'run') { post({ type: 'runCommand', command: c.command, cwd: c.cwd }); return; }
+    if (window.getSelection && String(window.getSelection()).length) { return; }   // selecting text to copy, not opening
+    const id = d.id.slice(2);
+    post({ type: 'openToolOutput', id, command: c.command, where: c.server ? `server ${c.server}` : c.cwd, output: d.classList.contains('running') ? '(still running)' : c.output || '(no output)', ok: d.classList.contains('ok') });
+  });
   function toolProgress(m) {
     const d = $(`t-${m.id}`); if (!d) { return; }
     let box = d.querySelector('.sublog');

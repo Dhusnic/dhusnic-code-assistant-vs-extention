@@ -5,7 +5,7 @@ import * as path from 'path';
 import { Agent } from '../core/agent';
 import { createFsTools } from '../core/fstools';
 import { CheckpointStore } from '../core/checkpoints';
-import { REVIEW_SYSTEM, SELF_REVIEW_DEFAULT, SELF_REVIEW_IMPACT, SelfReviewSetting, buildReviewDiff, isLgtm, parseSelfReviewSetting, shouldSelfReview } from '../core/selfReview';
+import { REVIEW_SYSTEM, SELF_REVIEW_DEFAULT, SELF_REVIEW_IMPACT, SelfReviewSetting, buildReviewDiff, isLgtm, parseSelfReviewSetting, reviewFollowUp, shouldSelfReview } from '../core/selfReview';
 import { Tool, fnSpec } from '../core/tool';
 import { call, fakeLlm, recordingUi, text, tmpDir } from './helpers';
 
@@ -46,10 +46,17 @@ async function build(main: Array<ReturnType<typeof text>>, review: Array<string 
 const edit = (id: string, newText = 'TWO', oldText = 'two') => call('edit_file', { path: 'a.txt', old_string: oldText, new_string: newText }, id);
 const readA = call('read_file', { path: 'a.txt' }, 'R1');
 
-test('shouldSelfReview: high/max by default, always at any effort, never when off, without changes, in plan mode or for sub-agents', () => {
+test('shouldSelfReview: medium/high/max on medium, high/max on high, always at any effort, never when off, without changes, in plan mode or for sub-agents', () => {
   assert.equal(shouldSelfReview('high', 'high', 'auto', false, 1), true);
   assert.equal(shouldSelfReview('high', 'max', 'auto', false, 1), true);
   assert.equal(shouldSelfReview('high', 'medium', 'auto', false, 1), false);
+  assert.equal(shouldSelfReview('medium', 'medium', 'auto', false, 1), true);
+  assert.equal(shouldSelfReview('medium', 'max', 'auto', false, 1), true);
+  assert.equal(shouldSelfReview('medium', 'low', 'auto', false, 1), false);
+  assert.equal(parseSelfReviewSetting(undefined), 'always');
+  assert.equal(parseSelfReviewSetting('medium'), 'medium');
+  assert.equal(parseSelfReviewSetting('high'), 'high');
+  assert.equal(parseSelfReviewSetting('bogus'), 'always');
   assert.equal(shouldSelfReview('always', 'low', 'auto', false, 1), true);
   assert.equal(shouldSelfReview('off', 'max', 'auto', false, 1), false);
   assert.equal(shouldSelfReview(undefined, 'max', 'auto', false, 1), false);
@@ -87,9 +94,20 @@ test('issues go back to the model as a user message and it gets another iteratio
   const fb = agent.history.filter((m) => m.role === 'user' && m.display === 'Self-review found issues');
   assert.equal(fb.length, 1);
   assert.match(String(fb[0].content), /a\.txt:2 - should be "Two"/);
+  assert.equal(fb[0].content, reviewFollowUp('1. a.txt:2 - should be "Two", not "TWO"'));
   assert.equal(mainCalls(), 5);
   assert.equal(agent.history.at(-1)!.content, 'Fixed.');
   assert.equal(await fs.readFile(path.join(root, 'a.txt'), 'utf8'), 'one\nTwo\nthree\n');
+});
+
+test('the review asks for a breaking input before calling a requirement missed, and the follow-up has the agent check items against the full code', () => {
+  assert.match(REVIEW_SYSTEM, /sentence by sentence/);
+  assert.match(REVIEW_SYSTEM, /name an input whose result breaks what the request says/);
+  const msg = reviewFollowUp('1. src/settings.js:9 - empty file should give {}');
+  assert.match(msg, /src\/settings\.js:9 - empty file should give \{\}/);
+  assert.match(msg, /saw only the diff/);
+  assert.match(msg, /already gives the result the request asks for/);
+  assert.match(msg, /Then finish\.$/);
 });
 
 test('a failed review call is not fatal: the turn finishes normally with a notice', async () => {
@@ -159,7 +177,7 @@ test('no review when project checks are still failing after the last allowed fix
 test('self-review is on at every effort by default, in the code and in package.json', async () => {
   assert.equal(SELF_REVIEW_DEFAULT, 'always');
   for (const v of [undefined, '', 'sometimes', 42]) { assert.equal(parseSelfReviewSetting(v), 'always', String(v)); }
-  for (const v of ['off', 'high', 'always'] as const) { assert.equal(parseSelfReviewSetting(v), v); }
+  for (const v of ['off', 'medium', 'high', 'always'] as const) { assert.equal(parseSelfReviewSetting(v), v); }
   const pkg = JSON.parse(await fs.readFile(path.join(__dirname, '..', '..', 'package.json'), 'utf8'));
   const setting = pkg.contributes.configuration.flatMap((c: any) => Object.entries(c.properties ?? {})).find(([k]: [string]) => k === 'infraonAssistant.selfReview')[1];
   assert.equal(setting.default, SELF_REVIEW_DEFAULT);

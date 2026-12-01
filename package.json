@@ -2,7 +2,7 @@
     "name": "infraon-code-assistant",
     "displayName": "Infraon Code Assistant",
     "description": "Agentic AI coding assistant powered by the company-hosted LLM",
-    "version": "0.35.0",
+    "version": "0.37.0",
     "publisher": "infraon",
     "engines": {
         "vscode": "^1.90.0"
@@ -317,6 +317,18 @@
                         "description": "Fraction of the context window at which old conversation is trimmed/summarized automatically.",
                         "order": 7
                     },
+                    "infraonAssistant.clearFinishedRequests": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When you send a new message, shorten the tool results and file edits of your earlier requests in this chat to their first lines, to save tokens. The agent can ask for a shortened result in full. The chat still shows everything.",
+                        "order": 7
+                    },
+                    "infraonAssistant.clearOldToolResults": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "In long chats (over about 60k tokens), replace old tool results except the newest 20 with a short note, to save tokens. The agent can ask for a cleared result again. The chat still shows the full results.",
+                        "order": 7
+                    },
                     "infraonAssistant.modelRouting": {
                         "type": "object",
                         "default": {},
@@ -355,11 +367,13 @@
                         "type": "string",
                         "enum": [
                             "off",
+                            "medium",
                             "high",
                             "always"
                         ],
                         "enumDescriptions": [
                             "Never review.",
+                            "Review at Medium, High and Max effort.",
                             "Review at High and Max effort only.",
                             "Review at every effort level (default)."
                         ],
@@ -461,6 +475,12 @@
                         "type": "boolean",
                         "default": true,
                         "description": "Refine the repo map's classes and functions for Java, Kotlin, C#, Go and PHP with the language server's document symbols (only for the files shown in the map, in the background; the built-in patterns are used when no language server answers).",
+                        "order": 4
+                    },
+                    "infraonAssistant.deferRareTools": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Save about 2,600 tokens on every request by leaving the browser testing tools out until the agent needs them: it sees what they do and loads them in one step (load_tools) when a task needs a browser. Turn off to always send every tool.",
                         "order": 4
                     },
                     "infraonAssistant.maxConcurrentAgents": {
@@ -1032,7 +1052,7 @@
         "mermaid": "^11.17.2",
         "prettier": "^3.10.1",
         "ssh2": "1.17.0",
-        "typescript": "^5.5.0",
+        "typescript": "^5.9.3",
         "typescript-eslint": "^8.73.0"
     },
     "icon": "media/icon.png"

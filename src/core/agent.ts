@@ -13,6 +13,11 @@
  *   planFirst.ts       holds the turn's first file change until the model has written a task list (once per turn)
  *   diagnosis.ts       on a bug fix, holds source changes until record_diagnosis proves the root cause; the reproduction
  *                      then becomes a check that must pass before the turn ends
+ *   snippet.ts         run_snippet, and the once-per-turn reminder to try changed source code with it before finishing
+ *   shellTraps.ts      notes on PowerShell 5.1 traps in run_command output, and the once-per-turn probe-loop note
+ *   requestChecklist.ts  the request as a numbered checklist for the end-of-turn reminder; confirming a question's answer
+ *   toolGroups.ts      the browser testing tools, whose specs are sent only once the model loads them with
+ *                      load_tools, so they do not cost tokens on every request
  *   requirements.ts    before a turn that changed code ends: the request's rules, quoted, each proven by a command that
  *                      passed after the last change (record_requirements); reminds once for the list, once for the runs
  */
@@ -26,7 +31,7 @@ import { TODO_REMINDER_ROUNDS, TodoInput, formatTodos, todoEndReminder, todoRemi
 import { SKILL_TOOL, expandSkill, findSkill, skillLoaded, skillToolSpec } from './skills';
 import { Mode, effortParams, isAllowed, requiresApproval } from './policy';
 import { MAX_PARALLEL_TOOLS, Serializer, isReadOnlyCommand, planBatches } from './scheduler';
-import { DEFAULT_CONTEXT, DEFAULT_RATIO, SUMMARY_SYSTEM, attachWorkingState, cleanSummary, compactHistory, compactLatestTurn, estimateTokens, pruneToolOutputs, shouldCompact, workingStateFor } from './compaction';
+import { DEFAULT_CONTEXT, DEFAULT_RATIO, OUTDATED_REWRITE_MIN_CHARS, RECALL_SPEC, RECALL_TOOL, SUMMARY_SYSTEM, attachWorkingState, cleanSummary, clearFinishedRequests, clearOldToolResults, FINISHED_MIN_CHARS, compactHistory, compactLatestTurn, contentChars, dropSupersededReads, estimateTokens, expandUnchangedReads, hasClearedResults, pruneToolOutputs, recallResult, shortenOldEditArgs, shouldCompact, unchangedReadNote, workingStateFor } from './compaction';
 import * as path from 'path';
 import { FileReadTracker, resolveIn } from './fstools';
 import { LoopGuard, withNudge } from './loopGuard';
@@ -35,9 +40,15 @@ import { AgentDeps, AgentUi, ApprovalRequest, QueuedInput, RunOptions, ToolReque
 import { selfReview, shouldSelfReview } from './selfReview';
 import { REQUIREMENTS_SPEC, REQUIREMENTS_TOOL, RequirementsState, acceptedMessage, validateRequirements } from './requirements';
 import { PlanFirstGate, planFirstActive, planFirstMessage } from './planFirst';
-import { DIAGNOSE_FIRST_REMINDER, DIAGNOSIS_SPEC, DIAGNOSIS_TOOL, DiagnosisState, MAX_HOLDS, evaluateDiagnosis, holdMessage, isReproductionPath, looksLikeBugReport, reproCheck, verdictMessage } from './diagnosis';
-import { CHECK_OUTPUT_CHARS, CheckCommand, DOC_FILE, NOT_RUN, checkFailureMessage, checkLabel, checkRoundsFor, checksPromptSection, digestCheckOutput, exitCodeOf, narrowCheck, narrowedLabel, sameDigest, scopeChecks } from './checks';
+import { DIAGNOSE_FIRST_REMINDER, DIAGNOSIS_SPEC, DIAGNOSIS_TOOL, DiagnosisState, MAX_HOLDS, SNIPPET_ID, evaluateDiagnosis, holdMessage, isReproductionPath, looksLikeBugReport, reproCheck, rerunHint, verdictMessage } from './diagnosis';
+import { CHECK_OUTPUT_CHARS, CheckCommand, DOC_FILE, NOT_RUN, checkFailureMessage, checkLabel, checkRoundsFor, commandKey, checksPromptSection, digestCheckOutput, exitCodeOf, narrowCheck, narrowedLabel, sameDigest, scopeChecks } from './checks';
 import { findTestFiles } from './verify';
+import { TRY_IT_MESSAGE, changedSource } from './snippet';
+import { MANY_PROBES, PROBE_LOOP_NOTE } from './shellTraps';
+import { CHECKLIST_MESSAGE, CONFIRM_ANSWER_MESSAGE, checklistText, looksLikeQuestion, requirementList } from './requestChecklist';
+
+const SNIPPET_TOOL = 'run_snippet';
+import { LOAD_TOOLS, deferredGroups, groupsUsedIn, loadToolsSpec, parseLoadArgs } from './toolGroups';
 import {
   AGENT_TOOL, DELEGATION_TOOLS, PLAN_SPEC, PLAN_TOOL, QUESTION_SPEC, QUESTION_TOOL, SEND_SPEC, SEND_TOOL, TODO_SPEC, TODO_TOOL,
   agentToolSpec, buildSystemPrompt, queuedMessageText,
@@ -53,6 +64,8 @@ type Verdict = { effect: 'allow' | 'ask' | 'deny' | 'mode'; reason?: string };
 
 /** How many times a Stop hook may send the agent back to work in one turn. */
 const MAX_STOP_CONTINUES = 3;
+/** Above this many tokens of history, a new message gets a one-time note suggesting a new chat for unrelated work. */
+export const LONG_CHAT_TOKENS = 100_000;
 
 /** How many times one turn may recover from a reply cut off at the output-token limit. */
 export const MAX_CUT_OFF_RECOVERIES = 3;
@@ -92,6 +105,8 @@ export class Agent {
   private waiting = new Map<string, () => Promise<void>>();
   /** Which files this agent has read, so edits are based on their current contents. */
   readonly reads = new FileReadTracker();
+  /** Deferred tool groups the model has loaded in this conversation (see toolGroups.ts). */
+  private loadedGroups = new Set<string>();
   /** Absolute paths changed in this agent's last turn (by any of its tools, commands or sub-agents). */
   lastChanged: string[] = [];
   /** Changes made for this agent outside its own tool calls (a background sub-agent), counted in its next turn. */
@@ -106,7 +121,7 @@ export class Agent {
   /** This turn's requirement checklist (requirements.ts); undefined when the setting is off or for a sub-agent. */
   private reqs?: RequirementsState;
   /** What the user asked in this turn (the message and anything sent mid-turn): quotes are checked against it. */
-  private turnRequest = '';
+  private turnRequestText = '';
 
   constructor(protected deps: AgentDeps) {}
 
@@ -184,6 +199,8 @@ export class Agent {
   private learnedLimit?: number;
   /** The user asked to compact while a turn was running: done before the turn's next model call. */
   private compactRequested = false;
+  /** The "this chat is long" note was shown (once per agent). */
+  private longChatNoted = false;
 
   /** Asks a running turn to compact at its next safe point (before the next model call), not in the middle of a step. */
   requestCompact(): void { this.compactRequested = true; }
@@ -200,19 +217,36 @@ export class Agent {
   }
 
   /**
-   * Keeps the conversation inside the model's context window: first trims old tool output, then (if still
-   * too large, or when `force` is set) summarizes everything before the latest turn, and when the latest turn alone is
-   * still too large (or is the only one), its earlier steps too. The threshold counts the whole request: messages plus
-   * the system prompt, memory and tool definitions. Returns true if history changed.
+   * Keeps the conversation inside the model's context window: first drops old file reads that a later read made out
+   * of date and trims old tool output, then (if still too large, or when `force` is set) summarizes everything before
+   * the latest turn, and when the latest turn alone is still too large (or is the only one), its earlier steps too. The
+   * threshold counts the whole request: messages plus the system prompt, memory and tool definitions. Earlier messages
+   * are rewritten only here, so the gateway's prompt prefix cache stays valid in between. Below the threshold the
+   * only rewrites are the light ones (out-of-date reads, old edit arguments and, when the setting is on, old tool
+   * results), and only when together they free OUTDATED_REWRITE_MIN_CHARS. Notes for
+   * unchanged re-reads are expanded back to full text before any rewrite (expandUnchangedReads).
+   * Returns true if history changed.
    */
   async compact(opts: RunOptions, ui: AgentUi, force = false): Promise<boolean> {
     const { used, limit } = this.contextUsage();
     const ratio = this.deps.compactRatio?.() ?? DEFAULT_RATIO;
     const overhead = this.overheadTokens();
     const over = (messages: number) => shouldCompact(messages + overhead, limit, ratio);
-    if (!force && !over(used)) { ui.usage?.(used, limit); return false; }
+    const base = expandUnchangedReads(this.history);
+    const light = (h: ChatMessage[], keep: number) => {
+      const out = shortenOldEditArgs(dropSupersededReads(h, keep), keep);
+      return this.deps.clearOldResults?.() ? clearOldToolResults(out) : out;
+    };
+    if (!force && !over(used)) {
+      const lighter = light(base, 8);
+      if (contentChars(this.history) - contentChars(lighter) < OUTDATED_REWRITE_MIN_CHARS) { ui.usage?.(used, limit); return false; }
+      this.history = lighter;
+      ui.usage?.(estimateTokens(lighter), limit);
+      return true;
+    }
 
-    const pruned = pruneToolOutputs(this.history, force ? 4 : 8);
+    const keep = force ? 4 : 8;
+    const pruned = pruneToolOutputs(light(base, keep), keep);
     if (!force && !over(estimateTokens(pruned))) {
       this.history = pruned;
       ui.usage?.(estimateTokens(pruned), limit);
@@ -262,7 +296,7 @@ export class Agent {
       this.history = history;
       this.turnStarts = turnStarts;
     } else {
-      this.history = attachWorkingState(pruneToolOutputs(this.history, 2, 600), state(false));
+      this.history = attachWorkingState(pruneToolOutputs(light(base, 2), 2, 600), state(false));
     }
     if (failure) {
       ui.info(summarized
@@ -313,6 +347,7 @@ export class Agent {
   loadState(state: { history: ChatMessage[]; turnStarts: number[] }): void {
     this.cancel();
     this.history = [...state.history];
+    this.loadedGroups = groupsUsedIn(this.history, this.deps.tools());
     this.turnStarts = [...state.turnStarts];
     // Files may have changed while the session was closed: everything must be read again before it is edited.
     this.reads.clear();
@@ -335,8 +370,14 @@ export class Agent {
   /** The kind of a tool by name ('read', 'edit', 'exec', ...), for the UI; undefined when no such tool is loaded. */
   toolKind(name: string): string | undefined { try { return this.toolFor(name)?.kind; } catch { return undefined; } }
 
+  /** Whether rarely used tool groups are deferred until loaded (on unless the host turns it off). */
+  private get deferring(): boolean { return this.deps.deferTools?.() ?? true; }
+
   protected specsFor(mode: Mode): ToolSpec[] {
-    const specs = this.deps.tools().filter((t) => isAllowed(mode, t.kind)).map((t) => t.spec);
+    const all = this.deps.tools().filter((t) => isAllowed(mode, t.kind));
+    const deferred = this.deferring ? deferredGroups(all, this.loadedGroups) : new Map<string, string[]>();
+    const specs = all.filter((t) => !t.group || !deferred.has(t.group)).map((t) => t.spec);
+    if (deferred.size) { specs.push(loadToolsSpec(deferred)); }
     const delegation = this.deps.subagent ? [] : [
       agentToolSpec(this.deps.agentTypes?.() ?? BUILTIN_AGENT_TYPES.filter((t) => t.readOnly)),
       ...(this.deps.sendToAgent ? [SEND_SPEC] : []),
@@ -345,8 +386,10 @@ export class Agent {
     const skill = this.deps.skills ? skillToolSpec(this.deps.skills()) : undefined;
     // Offered only during a bug fix, so other requests do not pay for its definition.
     const diagnosis = this.diag && !this.deps.subagent ? [DIAGNOSIS_SPEC] : [];
+    // Offered only once a result was cleared, so chats that never clear one do not pay for its definition.
+    const recall = hasClearedResults(this.history) ? [RECALL_SPEC] : [];
     const requirements = this.reqs && mode !== 'plan' ? [REQUIREMENTS_SPEC] : [];
-    return [...specs, TODO_SPEC, ...diagnosis, ...requirements, ...(skill ? [skill] : []), ...delegation, ...(mode === 'plan' ? [PLAN_SPEC] : [])];
+    return [...specs, TODO_SPEC, ...diagnosis, ...requirements, ...recall, ...(skill ? [skill] : []), ...delegation, ...(mode === 'plan' ? [PLAN_SPEC] : [])];
   }
 
   /** `display` is the text shown in the UI when `userText` was expanded (e.g. @file attachments). */
@@ -356,12 +399,23 @@ export class Agent {
     // The active file goes with the message, not into the system prompt: a system prompt that changes whenever the
     // user switches tabs defeats the server's prefix cache, so every request would re-process the whole conversation.
     const active = this.deps.activeFile?.();
+    // Every call resends the whole chat, so a long chat makes each new request expensive. Shown to the user only.
+    const before = estimateTokens(this.history);
+    if (!this.deps.subagent && before > LONG_CHAT_TOKENS && !this.longChatNoted) {
+      this.longChatNoted = true;
+      ui.info(`This chat is long (~${Math.round(before / 1000)}k tokens), and every request resends it. For an unrelated task, a new chat uses far fewer tokens.`);
+    }
+    // Earlier requests are finished: their tool results and edits shrink to a short start plus an id (compaction.ts).
+    if (!this.deps.subagent && this.deps.clearFinishedRequests?.() && this.history.length) {
+      const cleared = clearFinishedRequests(expandUnchangedReads(this.history));
+      if (contentChars(this.history) - contentChars(cleared) >= FINISHED_MIN_CHARS) { this.history = cleared; }
+    }
     this.startDiagnosis(display ?? userText);
     const lockNote = this.diag && !this.diag.unlocked ? `\n\n${DIAGNOSE_FIRST_REMINDER}` : '';
     const content = `${userText}${active ? `\n\n(Active editor file: ${active})` : ''}${lockNote}`;
     const shown = display ?? (content !== userText ? userText : undefined);
     this.history.push({ role: 'user', content, ...(shown && shown !== content ? { display: shown } : {}), at: Date.now() });
-    this.turnRequest = userText;
+    this.turnRequestText = userText;
     this.reqs = !this.deps.subagent && this.deps.requirements?.() ? new RequirementsState() : undefined;
     this.abort = new AbortController();
     const { signal } = this.abort;
@@ -384,6 +438,11 @@ export class Agent {
     const loop = new LoopGuard();
     let reviewed = false;
     let reproNudged = false;
+    let triedNudged = false;
+    let answerNudged = false;
+    /** run_command / run_snippet calls since the last file change, and whether PROBE_LOOP_NOTE was sent this turn. */
+    let probes = 0;
+    let probeNoted = false;
     /** Holds the turn's first file change until a task list exists (planFirst.ts); the setting is read once per turn. */
     const planFirstSetting = this.deps.planFirst?.();
     const planFirstOn = (): boolean => planFirstActive(planFirstSetting, run.effort, run.mode, !!this.deps.subagent);
@@ -530,7 +589,24 @@ export class Agent {
           // A reproduction whose bug shows only in its output: the model must run it again after its last change.
           if (!reproNudged && this.diag?.unlocked && this.diag.repro && !this.diag.repro.failedBefore && this.track.changed.size && !this.ranAfterLastChange(this.diag.repro.command)) {
             reproNudged = true;
-            this.history.push({ role: 'user', content: `Before you finish: run the reproduction \`${this.diag.repro.command}\` again with run_command and confirm from its output that the bug is gone. If it is not, the diagnosis was wrong: investigate again.`, display: 'Asked to re-run the reproduction' });
+            this.history.push({ role: 'user', content: `Before you finish: ${rerunHint(this.diag.repro.command)} and confirm from its output that the bug is gone. If it is not, the diagnosis was wrong: investigate again.`, display: 'Asked to re-run the reproduction' });
+            continue;
+          }
+          // Source code changed and nothing called it since: existing tests passing is weak evidence (snippet.ts).
+          // With the request as a numbered checklist, so a several-part request gets every part checked (requestChecklist.ts).
+          const request = this.turnRequest(turn);
+          const tryIt = !triedNudged && !checksUnresolved ? this.tryItNeed(run, request) : undefined;
+          if (tryIt) {
+            triedNudged = true;
+            ui.info(tryIt === 'try' ? 'Asking the agent to try the changed code with run_snippet before finishing.' : 'Asking the agent to check the request point by point before finishing.');
+            this.history.push({ role: 'user', content: tryIt === 'try' ? TRY_IT_MESSAGE + checklistText(request) : CHECKLIST_MESSAGE + checklistText(request), display: tryIt === 'try' ? 'Asked to try the change' : 'Asked to check every part of the request' });
+            continue;
+          }
+          // A question answered from a first read: once, confirm it by running the code or following each helper.
+          if (!answerNudged && this.wantsAnswerCheck(run, request)) {
+            answerNudged = true;
+            ui.info('Asking the agent to confirm its answer from the code before finishing.');
+            this.history.push({ role: 'user', content: CONFIRM_ANSWER_MESSAGE, display: 'Asked to confirm the answer' });
             continue;
           }
           // A turn that changed code: the request's rules must be listed and each proven after the last change (requirements.ts).
@@ -592,16 +668,29 @@ export class Agent {
           // Changes from before this batch (the user typing, a background agent) are not this batch's doing.
           if (feed) { cursor = feed.cursor(); }
           const results = batch.length === 1 ? [await exec(batch[0])] : await Promise.all(batch.map(exec));
-          const seen = feed ? await feed.changedSince(cursor, batch.some((tc) => this.mayChangeFiles(tc, run.mode))) : undefined;
+          const mayChange = batch.some((tc) => this.mayChangeFiles(tc, run.mode));
+          const seen = feed ? await feed.changedSince(cursor, mayChange) : undefined;
           if (seen) { cursor = seen.cursor; }
-          const external = [...(seen?.paths ?? []), ...this.takePending()];
+          // The feed is workspace-wide (the user saving, other chats, git): a batch of reads and searches cannot have
+          // caused what it saw, so those changes are not this turn's and must not trigger checks, review or a summary.
+          const external = [...(mayChange ? seen?.paths ?? [] : []), ...this.takePending()];
           if (external.length) { dirty = true; this.noteChanged(external); }
           batch.forEach((tc, j) => {
             // A held or refused call did not run: it is neither a failure or repeat for the loop guard nor a change.
             if (held.has(tc.id) || refused.has(tc.id)) { this.history.push({ role: 'tool', tool_call_id: tc.id, content: results[j] }); return; }
             const loopNudge = loop.observe(tc.function.name, tc.function.arguments, results[j], this.toolFor(tc.function.name)?.kind);
             const lockNote = this.noteDiagnosisRun(tc, results[j], external);
-            this.history.push({ role: 'tool', tool_call_id: tc.id, content: withNudge(results[j] + lockNote, loopNudge, (t) => ui.info(t)) });
+            // Many commands in a row without a file change: once per turn, ask the agent to decide (shellTraps.ts).
+            let probeNote = '';
+            if (this.toolFor(tc.function.name)?.kind === 'edit' || external.length) { probes = 0; }
+            else if (tc.function.name === 'run_command' || tc.function.name === SNIPPET_TOOL) {
+              probes++;
+              if (probes === MANY_PROBES && !probeNoted) { probeNoted = true; probeNote = `\n\n${PROBE_LOOP_NOTE}`; ui.info('Asked the agent to stop probing and decide.'); }
+            }
+            const body = results[j] + lockNote + probeNote;
+            // A re-read that returned exactly the latest earlier copy is stored as a pointer to it (compaction.ts).
+            const stored = (tc.function.name === 'read_file' && !loopNudge && unchangedReadNote(this.history, tc.function.arguments, body)) || body;
+            this.history.push({ role: 'tool', tool_call_id: tc.id, content: withNudge(stored, loopNudge, (t) => ui.info(t)) });
             // A command that changed files (a formatter, a code generator) is a change, not a check.
             if (this.noteResult(tc.function.name, tc.function.arguments, results[j], external.length > 0)) { dirty = true; }
           });
@@ -659,7 +748,7 @@ export class Agent {
    */
   protected parallelSafe(tc: ToolCall, mode: Mode): boolean {
     const name = tc.function.name;
-    if (name === AGENT_TOOL || name === SKILL_TOOL) { return true; }
+    if (name === AGENT_TOOL || name === SKILL_TOOL || name === LOAD_TOOLS) { return true; }
     const tool = this.toolFor(name);
     if (!tool || !isAllowed(mode, tool.kind)) { return false; }
     if (tool.kind === 'read') { return true; }
@@ -703,9 +792,40 @@ export class Agent {
     return isAllowed(mode, tool.kind);
   }
 
+  /**
+   * Which end-of-turn reminder a turn that changed source code needs, if any: 'try' (TRY_IT_MESSAGE) when no snippet
+   * ran since its last change, 'checklist' (CHECKLIST_MESSAGE) when one did but the request has several parts. Only
+   * for a main agent outside plan mode, above low effort, with run_snippet available. Both carry the checklist.
+   */
+  private tryItNeed(run: RunOptions, request: string): 'try' | 'checklist' | undefined {
+    if (this.deps.subagent || run.mode === 'plan' || run.effort === 'low' || !this.toolFor(SNIPPET_TOOL)) { return undefined; }
+    if (!changedSource([...this.track.changed])) { return undefined; }
+    if (!this.track.verified.some((v) => v.label === SNIPPET_TOOL)) { return 'try'; }
+    // Already tried: a several-part request still gets its checklist once (a part not tried is the usual miss).
+    return requirementList(request).length >= 2 ? 'checklist' : undefined;
+  }
+
+  /**
+   * Whether a question turn should confirm its answer (CONFIRM_ANSWER_MESSAGE): a main agent outside plan mode, above
+   * low effort, with run_snippet available, on a request that reads as a question, that changed no source code and
+   * ran no command or snippet this turn.
+   */
+  private wantsAnswerCheck(run: RunOptions, request: string): boolean {
+    if (this.deps.subagent || run.mode === 'plan' || run.effort === 'low' || !this.toolFor(SNIPPET_TOOL)) { return false; }
+    if (!looksLikeQuestion(request) || changedSource([...this.track.changed])) { return false; }
+    const turnCalls = this.history.slice(this.turnStarts[this.turnStarts.length - 1]).flatMap((m) => m.tool_calls ?? []);
+    return !turnCalls.some((tc) => tc.function.name === SNIPPET_TOOL || tc.function.name === 'run_command');
+  }
+
+  /** The user's words that started this turn. */
+  private turnRequest(turn: number): string {
+    const first = this.history[this.turnStarts[turn]];
+    return first && first.role === 'user' && typeof first.content === 'string' ? first.content : '';
+  }
+
   /** Every project check already ran, and passed, after the last change. */
   private alreadyVerified(checks: CheckCommand[]): boolean {
-    const passed = (cmd: string) => this.track.verified.some((v) => v.ok && v.label === checkLabel(cmd));
+    const passed = (cmd: string) => this.track.verified.some((v) => v.ok && v.label === commandKey(cmd, this.deps.root));
     // Only the full commands count: a run limited to related tests is never the verdict.
     return checks.length > 0 && checks.every((c) => passed(c.command));
   }
@@ -730,9 +850,13 @@ export class Agent {
     }
     if (name === 'run_command' && typeof args.command === 'string' && !changedFiles) {
       this.reqs?.noteRun(args.command, exitCodeOf(result));
-      const label = checkLabel(args.command);
+      const label = commandKey(args.command, this.deps.root);
       this.track.verified = this.track.verified.filter((v) => v.label !== label);
       this.track.verified.push({ label, ok: exitCodeOf(result) === 0 });
+    } else if (name === SNIPPET_TOOL && !changedFiles) {
+      // The change was tried. A failing snippet is still evidence (it usually means the agent found something to fix).
+      this.track.verified = this.track.verified.filter((v) => v.label !== SNIPPET_TOOL);
+      this.track.verified.push({ label: SNIPPET_TOOL, ok: exitCodeOf(result) === 0 });
     } else if (name === 'get_diagnostics') {
       this.track.verified = this.track.verified.filter((v) => v.label !== 'diagnostics');
       this.track.verified.push({ label: 'diagnostics', ok: !/\[Error\]/.test(result) });
@@ -773,9 +897,23 @@ export class Agent {
   private async runChecks(checks: CheckCommand[], run: RunOptions, ui: AgentUi, signal: AbortSignal, turn: number): Promise<CheckOutcome> {
     for (let i = 0; i < checks.length; i++) {
       const c = checks[i];
-      const out = await this.execTool(`check_${turn}_${i}_${Date.now().toString(36)}`, 'run_command', JSON.stringify({ command: c.command, timeout_seconds: c.timeoutSeconds }), run, ui, signal, turn);
-      // A narrowed run is no evidence for the verification summary: only the full check counts there.
-      if (!c.narrowed) { this.noteResult('run_command', JSON.stringify({ command: c.command }), out); }
+      const id = `check_${turn}_${i}_${Date.now().toString(36)}`;
+      // A snippet reproduction runs its script again, through run_snippet (approvals and rules apply the same way).
+      const out = c.snippet
+        ? await this.execTool(id, SNIPPET_TOOL, JSON.stringify({ language: c.snippet.language, code: c.snippet.code, timeout_seconds: c.timeoutSeconds }), run, ui, signal, turn)
+        : await this.execTool(id, 'run_command', JSON.stringify({ command: c.command, timeout_seconds: c.timeoutSeconds }), run, ui, signal, turn);
+      if (c.snippet) {
+        if (!NOT_RUN.test(out) && !out.startsWith('ERROR')) {
+          // It counts as the reproduction run and as trying the change with a snippet (no extra reminder needed).
+          for (const label of [commandKey(c.command, this.deps.root), SNIPPET_TOOL]) {
+            this.track.verified = this.track.verified.filter((v) => v.label !== label);
+            this.track.verified.push({ label, ok: exitCodeOf(out) === 0 });
+          }
+        }
+      } else if (!c.narrowed) {
+        // A narrowed run is no evidence for the verification summary: only the full check counts there.
+        this.noteResult('run_command', JSON.stringify({ command: c.command }), out);
+      }
       if (NOT_RUN.test(out)) { ui.info(`Project checks skipped (${c.name} was not run).`); return { status: 'skipped', index: i }; }
       if (exitCodeOf(out) !== 0) { return { status: 'failed', index: i, failed: { name: c.name, command: c.command, output: out, narrowed: !!c.narrowed } }; }
     }
@@ -809,7 +947,7 @@ export class Agent {
     const items = [...this.queuedBuffer.splice(0), ...(this.pendingInput?.() ?? [])];
     if (!items.length) { return; }
     this.history.push({ role: 'user', content: queuedMessageText(items.map((q) => q.text)), display: items.map((q) => q.display).join('\n\n'), at: Date.now() });
-    this.turnRequest += `\n\n${items.map((q) => q.text).join('\n\n')}`;
+    this.turnRequestText += `\n\n${items.map((q) => q.text).join('\n\n')}`;
     ui.userInjected?.(items);
   }
 
@@ -965,14 +1103,36 @@ export class Agent {
    */
   private noteDiagnosisRun(tc: ToolCall, result: string, external: string[]): string {
     const d = this.diag;
-    if (!d || tc.function.name !== 'run_command' || /^(ERROR|DENIED|BLOCKED)/.test(result)) { return ''; }
-    let command = '';
-    try { command = String(JSON.parse(tc.function.arguments || '{}').command ?? ''); } catch { return ''; }
+    if (!d || /^(ERROR|DENIED|BLOCKED)/.test(result)) { return ''; }
+    if (tc.function.name === SNIPPET_TOOL) { return this.noteDiagnosisSnippet(d, tc, result); }
+    if (tc.function.name !== 'run_command') { return ''; }
+    let command = '', cwd: string | undefined;
+    try {
+      const a = JSON.parse(tc.function.arguments || '{}');
+      command = String(a.command ?? '');
+      cwd = typeof a.cwd === 'string' && a.cwd.trim() ? a.cwd.trim() : undefined;
+    } catch { return ''; }
     if (!command.trim()) { return ''; }
-    d.noteRun(command, exitCodeOf(result));
+    // The folder counts: `node t.js` run in "app" is the same run as `cd app; node t.js` (diagnosis.ts runKey).
+    d.noteRun(command, exitCodeOf(result), cwd);
     const source = external.map((p) => this.displayPath(p)).filter((p) => !isReproductionPath(p));
     if (d.unlocked || !source.length) { return ''; }
     return `\n\nNOTE (diagnose first): this command changed ${source.slice(0, 5).join(', ')} while source files are locked. Do not change code through commands before ${DIAGNOSIS_TOOL} is accepted; if that was not intended, undo it.`;
+  }
+
+  /**
+   * A run_snippet run during a bug fix: recorded as `snippet#N` so the model can cite it as its reproduction, and as
+   * a run of that id for "ran after the last change". While the lock is on, the result tells the model the id.
+   */
+  private noteDiagnosisSnippet(d: DiagnosisState, tc: ToolCall, result: string): string {
+    let args: any = {};
+    try { args = JSON.parse(tc.function.arguments || '{}'); } catch { return ''; }
+    if (typeof args.code !== 'string' || !args.code.trim()) { return ''; }
+    const id = d.noteSnippet({ language: args.language === 'python' ? 'python' : 'node', code: args.code }, exitCodeOf(result));
+    const label = commandKey(id, this.deps.root);
+    this.track.verified = this.track.verified.filter((v) => v.label !== label);
+    this.track.verified.push({ label, ok: exitCodeOf(result) === 0 });
+    return d.unlocked ? '' : `\n\n(diagnose first) This run is recorded as \`${id}\`. If it shows the bug, pass "${id}" as reproduction.command to ${DIAGNOSIS_TOOL}.`;
   }
 
   /** record_diagnosis: checks the diagnosis against this session and unlocks source changes when it holds up. */
@@ -1001,7 +1161,7 @@ export class Agent {
     ui.toolStart(id, REQUIREMENTS_TOOL, 'meta', rawArgs, `Recorded ${n} requirement${n === 1 ? '' : 's'}`);
     if (!this.reqs) { return finish(false, 'ERROR: no requirement checklist is needed now. Continue the task.'); }
     if (!parsed) { return finish(false, `ERROR: the arguments were not valid JSON. Call ${REQUIREMENTS_TOOL} again.`); }
-    const v = validateRequirements(args, this.turnRequest);
+    const v = validateRequirements(args, this.turnRequestText);
     if ('error' in v) { return finish(false, `ERROR: ${v.error}. Call ${REQUIREMENTS_TOOL} again with the full corrected list.`); }
     this.reqs.record(v.items);
     return finish(true, acceptedMessage(v.items, v.warnings));
@@ -1010,12 +1170,18 @@ export class Agent {
   /** The reproduction as a check, while it failed before the fix: it must pass now. */
   private reproToRun(): CheckCommand | undefined {
     const d = this.diag;
-    return d?.unlocked && d.repro?.failedBefore && !this.deps.subagent ? reproCheck(d.repro.command) : undefined;
+    if (!d?.unlocked || !d.repro?.failedBefore || this.deps.subagent) { return undefined; }
+    // A snippet reproduction re-runs its script; one whose script is no longer known cannot be re-run as a check.
+    if (SNIPPET_ID.test(d.repro.command)) {
+      const script = d.snippets.get(d.repro.command);
+      return script ? reproCheck(d.repro.command, script) : undefined;
+    }
+    return reproCheck(d.repro.command);
   }
 
   /** Whether this command ran (and, with mustPass, passed) after the latest change: every change resets the evidence. */
   private ranAfterLastChange(command: string, mustPass = false): boolean {
-    return this.track.verified.some((v) => v.label === checkLabel(command) && (!mustPass || v.ok));
+    return this.track.verified.some((v) => v.label === commandKey(command, this.deps.root) && (!mustPass || v.ok));
   }
 
   /** End of a turn: the bug is shown fixed when its reproduction ran (and, if it failed before, passed) after the last change. */
@@ -1033,6 +1199,19 @@ export class Agent {
     ui.toolStart(tc.id, tc.function.name, tool?.kind ?? 'edit', tc.function.arguments, detail);
     ui.toolEnd(tc.id, false, 'Not run yet: plan first (write the task list, then change files)');
     return planFirstMessage(tc.function.name);
+  }
+
+  /** load_tools: makes deferred tool groups available from the next request on. */
+  private execLoadTools(id: string, rawArgs: string, ui: AgentUi): string {
+    const tools = this.deps.tools();
+    const available = new Set(tools.filter((t) => t.group).map((t) => t.group as string));
+    const v = parseLoadArgs(rawArgs, available);
+    ui.toolStart(id, LOAD_TOOLS, 'meta', rawArgs, `Loaded tools: ${v.groups?.join(', ') ?? '?'}`);
+    const finish = (ok: boolean, text: string): string => { ui.toolEnd(id, ok, text); return text; };
+    if (!v.groups) { return finish(false, `ERROR: ${v.error}.`); }
+    for (const g of v.groups) { this.loadedGroups.add(g); }
+    const lines = v.groups.map((g) => `${g}: ${tools.filter((t) => t.group === g).map((t) => t.spec.function.name).join(', ')}`);
+    return finish(true, `Loaded. These tools are available from your next step on:\n${lines.join('\n')}`);
   }
 
   /** todo_write: replaces the task list shown to the user. */
@@ -1104,6 +1283,16 @@ export class Agent {
     return finish(true, `The user approved the plan. You are now in "${decision}" mode and may edit files and run commands. First turn the plan into a task list with todo_write (one step per plan step, the first one in_progress), then implement it step by step, updating the list as you go.`);
   }
 
+  /** recall_result: hands back a tool result that compaction cleared (its text is kept in `original`). */
+  private execRecall(id: string, rawArgs: string, ui: AgentUi): string {
+    let a: any = {};
+    try { a = JSON.parse(rawArgs || '{}'); } catch { /* reported below */ }
+    ui.toolStart(id, RECALL_TOOL, 'meta', rawArgs, `Recalled an earlier tool result`);
+    const text = typeof a?.id === 'string' ? recallResult(this.history, a.id) : 'ERROR: pass the id named in the cleared result.';
+    ui.toolEnd(id, !text.startsWith('ERROR'), text.slice(0, 4000));
+    return text;
+  }
+
   protected async execTool(
     id: string, name: string, rawArgs: string, opts: RunOptions, ui: AgentUi, signal: AbortSignal, turn: number,
   ): Promise<string> {
@@ -1117,7 +1306,11 @@ export class Agent {
     if (name === DIAGNOSIS_TOOL) { return this.execDiagnosis(id, rawArgs, ui); }
     if (name === REQUIREMENTS_TOOL) { return this.execRequirements(id, rawArgs, ui); }
     if (name === SKILL_TOOL && this.deps.skills) { return this.execSkill(id, rawArgs, ui); }
+    if (name === LOAD_TOOLS) { return this.execLoadTools(id, rawArgs, ui); }
+    if (name === RECALL_TOOL) { return this.execRecall(id, rawArgs, ui); }
     const tool = this.toolFor(name);
+    // A deferred tool called by name without load_tools still runs; its group is sent from now on.
+    if (tool?.group) { this.loadedGroups.add(tool.group); }
     if (!tool) { ui.toolStart(id, name, 'exec', rawArgs, name); ui.toolEnd(id, false, `unknown tool ${name}`); return `ERROR: unknown tool ${name}`; }
     let args: any;
     try { args = JSON.parse(rawArgs || '{}'); } catch {
@@ -1150,7 +1343,9 @@ export class Agent {
     const detail = relativizePaths(tool.describe(args), this.deps.root);
     if (preview) { preview = { ...preview, path: relativizePaths(preview.path, this.deps.root) }; }
     ui.toolStart(id, name, tool.kind, rawArgs, detail, preview);
-    const finish = (ok: boolean, text: string): string => { ui.toolEnd(id, ok, text.slice(0, 4000)); return text; };
+    // The chat shows a command's output in an IN/OUT box that opens in full in an editor tab, so exec tools keep more.
+    const uiMax = tool.kind === 'exec' ? 20000 : 4000;
+    const finish = (ok: boolean, text: string): string => { ui.toolEnd(id, ok, text.slice(0, uiMax)); return text; };
 
     if (!allowed) { return finish(false, `ERROR: ${name} is not allowed in ${opts.mode} mode.`); }
     if (restoreError) { return finish(false, `ERROR: ${restoreError}`); }

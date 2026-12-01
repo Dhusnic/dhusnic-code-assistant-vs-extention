@@ -13,6 +13,10 @@ npm run eval -- --repeat 3 --history
 ```
 
 - `--filter <regex>` runs matching task names only; `--effort low|medium|high|max` sets the effort (default medium).
+- `--self-review off|medium|high|always` sets the end-of-turn review (`core/selfReview.ts`) and `--diagnose-first auto|off`
+  the diagnose-first lock (`core/diagnosis.ts`). Both default to the extension's own defaults (always, auto), so the
+  eval measures what users get. History lines before 2026-11-26 ran with both off: pass `--self-review off
+  --diagnose-first off` to compare like with like.
 - `--repeat N` runs each task N times; the report gives the pass rate per task and overall, and the pass rate of each
   repeat. The range between repeats is the noise: a change smaller than it is not a measured gain. Use `--repeat 5`
   when comparing changes worth only a few points.

@@ -1,0 +1,53 @@
+Hi team 👋
+
+Infraon Code Assistant 0.35.0 is out: shell commands you can copy, re-run and read in full 💻, plus updates in the sidebar 🔄
+
+🆕 What's new
+• Commands the agent runs now show as an IN/OUT box: hover to copy the command or run it again in a terminal, click to open the full output in an editor tab
+• Updates in the sidebar: see your version and update status, and Check now / Install / Reload with one click. Update errors now explain the cause in plain words, with a button to fix it (e.g. open the missing setting)
+• Bug fixes start with the real cause: when you ask for a fix, the agent must first prove the root cause (code it read + a reproduction it ran) before it may change your code, and the reproduction must pass afterwards. No more patching the symptom. Turn off with infraonAssistant.diagnoseFirst = off
+• File and folder tools: the agent can create folders, move/rename, copy and delete files and folders (with approval, and undoable with rewind), and show a folder tree
+• Screenshots: the agent can capture your screen, the VS Code window, another app's window or part of the screen, and tell you what it sees
+• Long chats stay on track: compaction starts in time, long multi-step requests are compacted too, and rules you gave early on are no longer lost after several compactions
+• Skills work by themselves: ask for e.g. "the release notes as a Word document" and the agent picks the right skill (only when it clearly fits)
+• Type / anywhere in your message to pick a skill. A skill in the middle of a sentence runs too: "please /code-review the login changes"
+• Press ↑ in the message box to bring back a message you sent before (↓ goes forward). Edit it, then press Enter
+• New 🕒 clock button at the top of a session: lists every message you sent with its time. Click one and the chat jumps to it
+• File edits now show a ✎ pen instead of a ✓, so changes stand out from reads
+• No more endless loops: if the model keeps repeating the same command after two reminders, it is stopped and tells you
+• Your message stays pinned at the top of the chat while you scroll through the agent's work
+• Replies, tool calls and approvals now sit on a timeline, with a status dot for each step (running, done, failed, waiting for you)
+• Compact (click the context ring, or /compact) now works while the agent is busy: it runs before the next step instead of showing an error
+• Already on 0.26.0 or later? You don't need the installer: the update installs by itself, just click "Reload Now" when asked (or Ctrl+Shift+P → "Infraon Assistant: Check for Updates")
+
+⬇️ Download (office network / VPN only)
+• Windows: https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Installer-0.35.0.zip
+• Mac: https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Mac-Installer-0.35.0.zip
+• Linux (any distro): https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Linux-Installer-0.35.0.zip
+If your browser says "Your connection is not private", that's expected: our server uses an internal certificate. Click Advanced → Proceed to 172.16.48.75.
+
+🪟 Windows: install or update (1 minute)
+1. Right-click the downloaded zip → Extract All
+2. Double-click Install-InfraonAssistant.bat (SmartScreen warning: More info → Run anyway)
+3. Already installed: nothing is asked, and your API key and settings are kept. New user: paste your API key when asked
+4. If VS Code was open: Ctrl+Shift+P → "Developer: Reload Window"
+
+🍎 Mac: install or update (1 minute)
+1. Double-click the downloaded zip to extract it
+2. Right-click Install-InfraonAssistant.command → Open → Open
+3. Already installed: nothing is asked. New user: paste your API key when asked
+4. If VS Code was open: Cmd+Shift+P → "Developer: Reload Window"
+If the .command doesn't open: open Terminal, type "bash " (with a space), drag install.sh into the window, press Return.
+
+🐧 Linux (Ubuntu, Debian, Fedora, RHEL, openSUSE, Arch, ...): install or update (1 minute)
+1. Extract the downloaded zip, right-click inside the folder → Open in Terminal
+2. Run: bash install.sh (it installs VS Code for your distro if needed; you may be asked for your sudo password)
+3. Already installed: nothing is asked. New user: paste your API key when asked
+4. If VS Code was open: Ctrl+Shift+P → "Developer: Reload Window"
+
+⚠️ Notes
+• Run only the installer (.bat / .command / install.sh). Don't double-click the .vsix file.
+• Need to change your key? Ctrl/Cmd+Shift+P → "Infraon Assistant: Set API Key"
+• Don't share your API key in chat. Ask me for yours if you don't have one.
+
+Problems? Reply here with a screenshot of the installer window. Thanks!

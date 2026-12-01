@@ -7,6 +7,7 @@ Infraon Code Assistant 0.35.0 is out: more accurate changes, and self-review on 
 • Self-review on by default: the model reviews the change against your request in a fresh conversation and the agent fixes what it finds. In our 40-task eval accuracy went from 80.0% to 83.3% (level with Cline in the same run, on the same model)
 • Self-review switch in the sidebar (LLM section): hover the (i) icon for the trade-off (about 45% more time and tokens per task) and turn it off if you prefer speed
 • Updates in the sidebar: see your version and update status, and Check now / Install / Reload with one click
+• Commands the agent runs now show as an IN/OUT box: hover to copy the command or run it again in a terminal, click to open the full output in an editor tab
 • Bug fixes start with the real cause: when you ask for a fix, the agent must first prove the root cause (code it read + a reproduction it ran) before it may change your code, and the reproduction must pass afterwards. No more patching the symptom. Turn off with infraonAssistant.diagnoseFirst = off
 • File and folder tools: the agent can create folders, move/rename, copy and delete files and folders (with approval, and undoable with rewind), and show a folder tree
 • Screenshots: the agent can capture your screen, the VS Code window, another app's window or part of the screen, and tell you what it sees
@@ -23,8 +24,9 @@ Infraon Code Assistant 0.35.0 is out: more accurate changes, and self-review on 
 • Already on 0.26.0 or later? You don't need the installer: the update installs by itself, just click "Reload Now" when asked (or Ctrl+Shift+P → "Infraon Assistant: Check for Updates")
 
 ⬇️ Download (office network / VPN only)
-• Windows: https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Installer.zip
-• Mac: https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Mac-Installer.zip
+• Windows: https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Installer-0.35.0.zip
+• Mac: https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Mac-Installer-0.35.0.zip
+• Linux (any distro): https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Linux-Installer-0.35.0.zip
 If your browser says "Your connection is not private", that's expected: our server uses an internal certificate. Click Advanced → Proceed to 172.16.48.75.
 
 🪟 Windows: install or update (1 minute)
@@ -40,8 +42,14 @@ If your browser says "Your connection is not private", that's expected: our serv
 4. If VS Code was open: Cmd+Shift+P → "Developer: Reload Window"
 If the .command doesn't open: open Terminal, type "bash " (with a space), drag install.sh into the window, press Return.
 
+🐧 Linux (Ubuntu, Debian, Fedora, RHEL, openSUSE, Arch, ...): install or update (1 minute)
+1. Extract the downloaded zip, right-click inside the folder → Open in Terminal
+2. Run: bash install.sh (it installs VS Code for your distro if needed; you may be asked for your sudo password)
+3. Already installed: nothing is asked. New user: paste your API key when asked
+4. If VS Code was open: Ctrl+Shift+P → "Developer: Reload Window"
+
 ⚠️ Notes
-• Run only the installer (.bat / .command). Don't double-click the .vsix file.
+• Run only the installer (.bat / .command / install.sh). Don't double-click the .vsix file.
 • Need to change your key? Ctrl/Cmd+Shift+P → "Infraon Assistant: Set API Key"
 • Don't share your API key in chat. Ask me for yours if you don't have one.
 

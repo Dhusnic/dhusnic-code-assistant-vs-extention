@@ -7,8 +7,9 @@ import { createFsTools } from '../core/fstools';
 import { fnSpec, Tool } from '../core/tool';
 import { StreamResult } from '../core/llm';
 import {
-  DIAGNOSIS_TOOL, DiagnoseFirstSetting, DiagnosisState, MAX_CARRY_TURNS, MAX_HOLDS, evaluateDiagnosis, isReproductionPath, looksLikeBugReport, parseDiagnoseFirstSetting,
+  DIAGNOSIS_TOOL, DiagnoseFirstSetting, DiagnosisState, MAX_CARRY_TURNS, MAX_HOLDS, evaluateDiagnosis, isReproductionPath, looksLikeBugReport, normalizeCommand, parseDiagnoseFirstSetting, runKey,
 } from '../core/diagnosis';
+import { commandKey } from '../core/checks';
 import { call, fakeLlm, recordingUi, text, tmpDir } from './helpers';
 
 /* ------------------------------------------------------------------ activation */
@@ -58,6 +59,82 @@ async function env(over: Partial<Parameters<typeof evaluateDiagnosis>[1]> = {}) 
   return { root, wasRead: () => true, runs: [{ command: 'node  repro.js', exit: 1 }], userConsulted: false, ...over };
 }
 
+test('evaluateDiagnosis: a reproduction run with a trailing 2>&1 counts for the same command cited without it, and the other way round', async () => {
+  // The eval case: the model ran `...; node --test test/x.test.js 2>&1`, then cited it without the redirect, and was
+  // refused until the turn ran out of rounds.
+  const ran = 'cd "C:\\w\\repo" ; node --test test/reproduce-bug.test.js 2>&1';
+  const cited = 'cd "C:\\w\\repo" ; node --test test/reproduce-bug.test.js';
+  const v = await evaluateDiagnosis(diag({ reproduction: { method: 'failing_test', command: cited } }), await env({ runs: [{ command: ran, exit: 1 }] }));
+  assert.equal(v.status, 'accepted');
+  const back = await evaluateDiagnosis(diag({ reproduction: { method: 'failing_test', command: `${cited} *>&1;` } }), await env({ runs: [{ command: cited, exit: 1 }] }));
+  assert.equal(back.status, 'accepted');
+  const other = await evaluateDiagnosis(diag({ reproduction: { method: 'failing_test', command: 'node --test test/other.test.js' } }), await env({ runs: [{ command: ran, exit: 1 }] }));
+  assert.equal(other.status, 'rejected', 'a different command still does not count');
+});
+
+test('evaluateDiagnosis: the folder counts however it was given (cwd, a cd prefix, or the root)', async () => {
+  const root = (await env()).root;
+  const cite = async (command: string, runs: Array<{ command: string; exit: number; cwd?: string }>) =>
+    (await evaluateDiagnosis(diag({ reproduction: { method: 'failing_test', command } }), await env({ runs, root }))).status;
+  assert.equal(await cite('cd app; node t.js', [{ command: 'node t.js', exit: 1, cwd: 'app' }]), 'accepted', 'cwd run, cd cited');
+  assert.equal(await cite('node t.js', [{ command: 'cd app && node t.js', exit: 1 }]), 'rejected', 'another folder is another run');
+  assert.equal(await cite('cd ./app ; node   t.js', [{ command: 'Set-Location app; node t.js 2>&1', exit: 1 }]), 'accepted', 'same folder written differently');
+  assert.equal(await cite(`cd "${root}"; node t.js`, [{ command: 'node t.js', exit: 1 }]), 'accepted', 'cd to the root');
+  assert.equal(runKey('cd a; cd b; npm test', '/w'), runKey('npm test', '/w', 'a/b'), 'several cd steps');
+});
+
+test('evaluateDiagnosis: citing a command that never ran names the snippet ids to cite instead', async () => {
+  const v = await evaluateDiagnosis(diag({ reproduction: { method: 'script', command: 'node -e "require(\'./a\')"', observed: 'wrong' } }),
+    await env({ runs: [{ command: 'snippet#1', exit: 0 }, { command: 'snippet#2', exit: 1 }] }));
+  const msg = v.status === 'rejected' ? v.problems.join('\n') : '';
+  assert.match(msg, /was never run in this bug fix/);
+  assert.match(msg, /snippet#1 \(exit 0\), snippet#2 \(exit 1\)/);
+  assert.match(msg, /for example "snippet#2"/);
+});
+
+test('normalizeCommand drops trailing output plumbing only; commandKey matches runs with and without it', () => {
+  assert.equal(normalizeCommand('  node   repro.js  2>&1 ; '), 'node repro.js');
+  assert.equal(normalizeCommand('npm test *>&1'), 'npm test');
+  assert.equal(normalizeCommand('npm test 2> &1'), 'npm test');
+  assert.equal(normalizeCommand('node a.js 2>&1 | Select-Object -Last 5'), 'node a.js 2>&1 | Select-Object -Last 5', 'a pipe after it is not plumbing to drop');
+  assert.equal(normalizeCommand('node a.js 2>err.txt'), 'node a.js 2>err.txt', 'a redirect to a file stays');
+  assert.equal(commandKey('npm run test 2>&1'), commandKey('npm run test'));
+});
+
+test('normalizeCommand with a root drops a leading cd into the workspace root, and only that', () => {
+  const root = path.resolve('/w/repo');
+  assert.equal(normalizeCommand(`cd ${root}; node repro.js`, root), 'node repro.js');
+  assert.equal(normalizeCommand(`cd "${root}" && node repro.js 2>&1`, root), 'node repro.js');
+  assert.equal(normalizeCommand(`Set-Location '${root}' ; npm test`, root), 'npm test');
+  assert.equal(normalizeCommand(`cd ${root.toUpperCase()}; npm test`, root), process.platform === 'win32' ? 'npm test' : `cd ${root.toUpperCase()}; npm test`);
+  assert.equal(normalizeCommand(`cd ${path.join(root, 'sub')}; npm test`, root), `cd ${path.join(root, 'sub')}; npm test`, 'a cd elsewhere changes what runs');
+  assert.equal(normalizeCommand('cd sub; npm test', root), 'cd sub; npm test');
+  assert.equal(normalizeCommand(`cd ${root}; node repro.js`), `cd ${root}; node repro.js`, 'without a root nothing is dropped');
+});
+
+test('evaluateDiagnosis: a reproduction run as `cd <root>; cmd` counts for `cmd` (the eval case)', async () => {
+  const e = await env();
+  const v = await evaluateDiagnosis(diag({ reproduction: { method: 'failing_test', command: 'node repro.js' } }), { ...e, runs: [{ command: `cd ${e.root}; node repro.js`, exit: 1 }] });
+  assert.equal(v.status, 'accepted');
+});
+
+test('record_diagnosis arguments flattened by the gateway are rebuilt (shapes captured from qwen3-coder-next)', async () => {
+  const base = { root_cause: ROOT_CAUSE, fix_plan: 'Start the accumulator at 0 in a.js', confidence: 'high' };
+  const good = async (over: Record<string, unknown>) => (await evaluateDiagnosis({ ...base, ...over }, await env())).status;
+  const evidence = [{ path: 'a.js', line: 2, finding: 'the accumulator starts at 1' }];
+  // reproduction empty or missing, its fields at the top level.
+  assert.equal(await good({ evidence, reproduction: '', method: 'failing_test', command: 'node repro.js', observed: 'x' }), 'accepted');
+  assert.equal(await good({ evidence, method: 'failing_test', command: 'node repro.js' }), 'accepted');
+  // reproduction cut off at the next XML tag; evidence cut off the same way with line and finding split off.
+  assert.equal(await good({ evidence: '<item>\n<path>\na.js', line: '2', finding: 'starts at 1\n</item>', reproduction: '<item>\n<method>\nfailing_test', command: 'node repro.js' }), 'accepted');
+  // Nested values sent as JSON text, and evidence as a single object.
+  assert.equal(await good({ evidence: JSON.stringify(evidence), reproduction: JSON.stringify({ method: 'failing_test', command: 'node repro.js' }) }), 'accepted');
+  assert.equal(await good({ evidence: evidence[0], reproduction: { method: 'failing_test', command: 'node repro.js' } }), 'accepted');
+  // Repair never invents claims: a command that never ran and a missing method are still refused.
+  assert.equal(await good({ evidence, method: 'failing_test', command: 'node other.js' }), 'rejected');
+  assert.equal(await good({ evidence, command: 'node repro.js' }), 'rejected');
+});
+
 test('evaluateDiagnosis: a checked, high-confidence diagnosis with a failing test is accepted; the test becomes a check', async () => {
   const v = await evaluateDiagnosis(diag(), await env());
   assert.equal(v.status, 'accepted');
@@ -79,7 +156,7 @@ test('evaluateDiagnosis: rejects what it can disprove, listing every problem', a
   assert.match(missing.status === 'rejected' ? missing.problems[0] : '', /no such file/);
 
   const notRun = await evaluateDiagnosis(diag(), await env({ runs: [] }));
-  assert.match(notRun.status === 'rejected' ? notRun.problems[0] : '', /was not run since the bug was reported/);
+  assert.match(notRun.status === 'rejected' ? notRun.problems[0] : '', /was never run in this bug fix/);
 
   const passing = await evaluateDiagnosis(diag(), await env({ runs: [{ command: 'node repro.js', exit: 1 }, { command: 'node repro.js', exit: 0 }] }));
   assert.match(passing.status === 'rejected' ? passing.problems[0] : '', /passed \(exit 0\)/, 'the latest run counts');
@@ -190,13 +267,40 @@ test('bug fix: the edit is held until the diagnosis is proven; then it runs and 
   assert.ok(offered(llm, 0), 'record_diagnosis is offered during a bug fix');
 });
 
+test('bug fix with a run_snippet reproduction: cited as snippet#1, unlocks, and the same script runs again as the check', async () => {
+  // Fails (exit 1) while a.js still has "two" in lower case, passes once it says "TWO".
+  const code = `const s = require('fs').readFileSync('a.js', 'utf8');\nif (!s.includes('TWO')) { console.log('bug: two is lower case'); process.exit(1); }\nconsole.log('ok');`;
+  const snippet = call('run_snippet', { language: 'node', code }, 'S1');
+  const { agent, ui, read } = await build([readA, snippet, record('D1', { reproduction: { method: 'failing_test', command: 'snippet#1' } }), edit('E2'), text('Fixed.')]);
+  await agent.send('fix the bug: a.js shows two in lower case', { mode: 'auto', effort: 'medium', model: 'm' }, ui);
+  assert.match(toolResult(agent, 'S1'), /bug: two is lower case/);
+  assert.match(toolResult(agent, 'S1'), /recorded as `snippet#1`/, 'the result tells the model the id to cite');
+  assert.match(toolResult(agent, 'D1'), /^DIAGNOSIS ACCEPTED/, toolResult(agent, 'D1'));
+  assert.equal(await read(), 'one\nTWO\nthree\n');
+  assert.ok(ui.events.some((e) => /^info:Project checks passed: reproduction/.test(e)), ui.events.join('\n'));
+  assert.equal(ui.events.filter((e) => e === 'start:run_snippet').length, 2, 'the snippet ran again after the fix (as the check)');
+  assert.ok(!ui.events.some((e) => e === 'start:run_command'), 'no shell command was needed');
+});
+
+test('the same snippet keeps its id; a different one gets the next; a snippet id that never ran is refused', async () => {
+  const d = new DiagnosisState();
+  assert.equal(d.noteSnippet({ language: 'node', code: 'a()' }, 1), 'snippet#1');
+  assert.equal(d.noteSnippet({ language: 'node', code: 'b()' }, 0), 'snippet#2');
+  assert.equal(d.noteSnippet({ language: 'node', code: 'a()' }, 1), 'snippet#1');
+  assert.equal(d.noteSnippet({ language: 'python', code: 'a()' }, 1), 'snippet#3', 'another language is another script');
+  const e = await env({ runs: d.runs });
+  assert.equal((await evaluateDiagnosis(diag({ reproduction: { method: 'failing_test', command: 'snippet#1' } }), e)).status, 'accepted');
+  assert.equal((await evaluateDiagnosis(diag({ reproduction: { method: 'failing_test', command: 'snippet#9' } }), e)).status, 'rejected');
+  assert.equal((await evaluateDiagnosis(diag({ reproduction: { method: 'failing_test', command: 'snippet#2' } }), e)).status, 'rejected', 'snippet#2 passed, so it does not reproduce');
+});
+
 test('a diagnosis the loop can disprove is rejected and the lock stays', async () => {
   // Evidence from a file it never read, and a reproduction it never ran.
   const { agent, read } = await build([record('D1'), edit('E1'), text('Gave up.')]);
   await agent.send('fix the bug in a.js', { mode: 'auto', effort: 'medium', model: 'm' }, recordingUi());
   assert.match(toolResult(agent, 'D1'), /^ERROR: diagnosis not accepted/);
   assert.match(toolResult(agent, 'D1'), /have not read this file/);
-  assert.match(toolResult(agent, 'D1'), /was not run since the bug was reported/);
+  assert.match(toolResult(agent, 'D1'), /was never run in this bug fix/);
   assert.ok(held(agent, 'E1'));
   assert.match(toolResult(agent, 'E1'), /Your last record_diagnosis call was not accepted/);
   assert.equal(await read(), 'one\ntwo\nthree\n');
@@ -278,7 +382,8 @@ test('the lock carries into the next turn until the bug is proven fixed, then en
 });
 
 test('a new bug report starts a fresh lock even after an accepted diagnosis', async () => {
-  const { agent } = await build([readA, runRepro(), record(), edit('E1'), text('Fixed.'), edit('E2'), text('Held.')]);
+  // 'Tried.' answers the end-of-turn reminder to try the changed a.js with run_snippet (snippet.ts).
+  const { agent } = await build([readA, runRepro(), record(), edit('E1'), text('Fixed.'), text('Tried.'), edit('E2'), text('Held.')]);
   const opts = { mode: 'auto', effort: 'medium', model: 'm' } as const;
   await agent.send('fix the bug in a.js', opts, recordingUi());
   assert.ok(!held(agent, 'E1'));

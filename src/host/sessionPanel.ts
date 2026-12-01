@@ -38,6 +38,9 @@ export class SessionPanel {
   private lastGitInfo = '';
   private branchRoot = '';
   private branchSub?: vscode.Disposable;
+  /** The terminal the IN/OUT box's run button types into; reused while it is open and in the same directory. */
+  private runTerm?: vscode.Terminal;
+  private runTermCwd = '';
 
   constructor(private hub: Hub, readonly panel: vscode.WebviewPanel, readonly sid: string, private prefill?: string, private skillsView?: 'list' | 'new' | 'ai') {
     this.focused = hub.manager.session(sid).main().id;
@@ -195,6 +198,8 @@ export class SessionPanel {
       }
       case 'rewind': await mgr.rewind(this.sid, this.focused, Number(m.turn)); break;
       case 'openDiff': await this.openDiff(String(m.id)); break;
+      case 'openToolOutput': await this.openToolOutput(m); break;
+      case 'runCommand': await this.runCommand(String(m.command ?? ''), typeof m.cwd === 'string' ? m.cwd : ''); break;
       case 'openLink': await openLink(m.url); break;
       case 'queryFiles': this.post({ type: 'files', req: m.req, items: await this.hub.files(String(m.q ?? '')) }); break;
       case 'newSession': await this.hub.newSession(); break;
@@ -350,6 +355,38 @@ Look at the code first if that helps make the steps concrete. If anything import
     this.hub.diffs.set(left, pv.oldText);
     this.hub.diffs.set(right, pv.newText);
     await vscode.commands.executeCommand('vscode.diff', left, right, `${path.basename(pv.path)} (proposed changes)`);
+  }
+
+  /** A command's IN/OUT box was clicked: show the command and its full output in a read-only editor tab. */
+  private async openToolOutput(m: any): Promise<void> {
+    const id = String(m.id ?? '').replace(/[^\w.-]/g, '').slice(0, 64) || 'command';
+    const command = String(m.command ?? '');
+    const where = String(m.where ?? '').trim();
+    const text = `# IN${where ? ` (${where})` : ''}\n${command}\n\n# OUT${m.ok === false ? ' (failed)' : ''}\n${String(m.output ?? '')}\n`;
+    // Served by the same read-only virtual-document provider as the proposed-change diffs.
+    const uri = vscode.Uri.from({ scheme: DIFF_SCHEME, path: `/${this.sid}/output/${id}/Command output (${id.slice(-6)}).log` });
+    this.hub.diffs.set(uri, text);
+    const doc = await vscode.workspace.openTextDocument(uri);
+    await vscode.window.showTextDocument(doc, { preview: true, viewColumn: vscode.ViewColumn.Active });
+  }
+
+  /** The run button on a command's IN row: the user re-runs it themselves, in a visible terminal. */
+  private async runCommand(command: string, cwd: string): Promise<void> {
+    command = command.trim();
+    if (!command) { return; }
+    let dir = this.hub.root;
+    if (cwd) {
+      const want = path.resolve(dir, cwd);
+      const st = await fs.stat(want).catch(() => undefined);
+      if (st?.isDirectory()) { dir = want; }
+    }
+    if (!this.runTerm || this.runTerm.exitStatus !== undefined || this.runTermCwd !== dir) {
+      this.runTerm?.dispose();
+      this.runTerm = vscode.window.createTerminal({ name: 'Infraon: run command', cwd: dir });
+      this.runTermCwd = dir;
+    }
+    this.runTerm.show();
+    this.runTerm.sendText(command, true);
   }
 
   /* ------------------------------------------------------------ sending */

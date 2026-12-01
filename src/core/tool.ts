@@ -42,6 +42,8 @@ export interface Tool {
   run(args: any, ctx: ToolCtx): Promise<string>;
   /** Computes what an edit would change, without applying it. Throws on invalid input. */
   preview?(args: any, ctx: ToolCtx): Promise<ApprovalPreview>;
+  /** A deferred group (see toolGroups.ts): the spec is sent only after the model loads the group. */
+  group?: string;
 }
 
 export const fnSpec = (name: string, description: string, properties: object, required: string[]): ToolSpec => ({

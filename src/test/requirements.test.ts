@@ -107,7 +107,8 @@ async function setup(script: StreamResult[], requirements: boolean | 'missing' =
     run: async (a) => { ran.push(String(a.command)); return `ran\n[exit ${a.command === FAILING ? 1 : 0}]`; },
   };
   const agent = new Agent({
-    root, llm, tools: () => [...createFsTools().filter((t) => t.spec.function.name !== 'run_command'), run],
+    root, llm, // No run_snippet, so the try-your-change reminder (snippet.ts) stays out of the way of the gate under test.
+    tools: () => [...createFsTools().filter((t) => !['run_command', 'run_snippet'].includes(t.spec.function.name)), run],
     getConfig: () => ({ baseUrl: '', apiKey: '', model: 'm', temperature: 0, allowSelfSigned: true }),
     ...(requirements === 'missing' ? {} : { requirements: () => requirements }),
   });

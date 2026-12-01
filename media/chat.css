@@ -165,7 +165,7 @@ body.session #hdr .title { cursor: pointer; }
 .mermaid-block pre { margin: 0; padding: 8px 10px; overflow-x: auto; }
 .mermaid-svg { padding: 10px; overflow-x: auto; text-align: center; }
 .mermaid-svg svg { max-width: 100%; height: auto; }
-.mermaid-err { padding: 6px 10px; color: var(--vscode-errorForeground); font-size: 12px; }
+.mermaid-err { padding: 6px 10px; color: var(--vscode-errorForeground); font-size: 12px; white-space: pre-wrap; font-family: var(--vscode-editor-font-family); }
 
 /* ---------- sidebar ---------- */
 body.sidebar { overflow-y: auto; }
@@ -321,6 +321,24 @@ body.sidebar #hdr { position: sticky; top: 0; background: var(--vscode-sideBar-b
 .tool.agent-tool { border-color: color-mix(in srgb, var(--vscode-charts-purple, #a855f7) 55%, var(--vscode-panel-border)); }
 .tool.agent-tool > summary .view-agent { margin-left: auto; }
 .tool .result { border-top: 1px dashed var(--vscode-panel-border); }
+/* Shell commands: IN (the command, with copy / run) and OUT (a clipped preview; click the box for the full output). */
+.tool.cmd .io { margin: 0 8px 8px; border: 1px solid var(--vscode-panel-border); border-radius: 6px; background: var(--vscode-textCodeBlock-background, var(--vscode-editor-background)); cursor: pointer; overflow: hidden; }
+.tool.cmd .io:hover { border-color: var(--vscode-focusBorder); }
+.io-row { display: flex; align-items: flex-start; gap: 10px; padding: 6px 8px; position: relative; }
+.io-row + .io-row { border-top: 1px solid var(--vscode-panel-border); }
+.io-k { flex: none; width: 30px; padding-top: 1px; font-size: 10.5px; letter-spacing: .06em; color: var(--vscode-descriptionForeground); font-family: var(--vscode-editor-font-family); }
+.io-v { flex: 1; min-width: 0; }
+.tool .io pre { margin: 0; padding: 0; border: 0; max-height: none; overflow: hidden; font-family: var(--vscode-editor-font-family); font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+.tool .io .io-cmd { max-height: 7.5em; }
+.tool .io .io-out { max-height: 6.2em; color: var(--vscode-descriptionForeground); }
+.tool.fail .io .io-out { color: var(--vscode-errorForeground); }
+.io-row.out.clipped::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 1.6em; pointer-events: none; background: linear-gradient(transparent, var(--vscode-textCodeBlock-background, var(--vscode-editor-background))); }
+.io-where { margin-top: 2px; font-size: 11px; color: var(--vscode-descriptionForeground); }
+.io-acts { flex: none; display: flex; gap: 2px; opacity: 0; transition: opacity .12s; }
+.io:hover .io-acts, .io-acts:focus-within { opacity: 1; }
+.io-btn { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--vscode-foreground); cursor: pointer; }
+.io-btn:hover { background: var(--vscode-toolbar-hoverBackground, rgba(128,128,128,.2)); }
+.io-btn.done { color: var(--vscode-testing-iconPassed, #3fb950); }
 .link.view-agent { font-size: 11.5px; margin-left: 6px; white-space: nowrap; }
 .msg.notice { border: 1px solid color-mix(in srgb, var(--vscode-charts-purple, #a855f7) 50%, var(--vscode-panel-border)); border-radius: var(--radius); padding: 6px 10px; background: var(--vscode-editor-background); font-size: .95em; }
 .msg.notice .nrow { display: flex; align-items: center; gap: 8px; }

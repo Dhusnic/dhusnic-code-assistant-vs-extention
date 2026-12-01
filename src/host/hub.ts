@@ -42,6 +42,7 @@ import { ChangeJournal, isArtifactPath } from '../core/changeJournal';
 import { fetchContextWindow } from '../core/modelInfo';
 import { IgnoreMatcher, createIgnore } from '../core/glob';
 import type { WorkspaceRoot } from '../core/tool';
+import { deferRare } from '../core/toolGroups';
 import type { EditorHost } from './features/editorActions';
 import { SafetyCenter } from './features/guard';
 import { ServerRegistry } from './features/servers';
@@ -386,7 +387,7 @@ export class Hub {
     ocr: (buf, ext) => ocrImage(this.ctx.extensionUri.fsPath, buf, ext),
   });
   private readonly screenshot = createScreenshotTool({ view: (p, question, ctx) => this.imageView.run({ path: p, question }, ctx) });
-  private allTools(sid = '_shared', browserKey = sid) { return [...this.fsTools, this.imageView, this.screenshot, ...this.repoMapTools(), ...createVsCodeTools(), ...createNavTools(), ...(this.cfg.get<boolean>('visibleTerminal', true) ? this.terminal.tools() : []), ...this.remote.tools(), ...this.web.tools(sid), ...this.testing.tools(browserKey), ...this.mcp.tools()]; }
+  private allTools(sid = '_shared', browserKey = sid) { return [...this.fsTools, this.imageView, this.screenshot, ...this.repoMapTools(), ...createVsCodeTools(), ...createNavTools(), ...(this.cfg.get<boolean>('visibleTerminal', true) ? this.terminal.tools() : []), ...this.remote.tools(), ...this.web.tools(sid), ...deferRare(this.testing.tools(browserKey)), ...this.mcp.tools()]; }
 
   checkpointsFor(sid: string, aid: string): CheckpointStore { return new CheckpointStore(path.join(this.ctx.globalStorageUri.fsPath, 'checkpoints', sid, aid)); }
 
@@ -529,6 +530,7 @@ export class Hub {
       llm: this.llmFor(sid),
       getConfig: (o) => this.llmConfig(o.model),
       tools: () => (sub ? toolsForType(this.allTools(sid, `${sid}#${aid}`), sub, DELEGATION_TOOLS) : this.allTools(sid)),
+      deferTools: () => this.cfg.get<boolean>('deferRareTools', true),
       memory: () => this.loadMemory(),
       checks: sub ? undefined : () => this.projectChecks(root),
       repoMap: () => this.repoMapSection(root),
@@ -547,6 +549,8 @@ export class Hub {
       original: (turn, abs) => checkpoints.originalIn(turn, abs),
       contextLimit: () => this.contextWindow(),
       compactRatio: () => this.cfg.get<number>('autoCompactThreshold', 0.75),
+      clearOldResults: () => this.cfg.get<boolean>('clearOldToolResults', false),
+      clearFinishedRequests: () => this.cfg.get<boolean>('clearFinishedRequests', false),
       activeFile: () => {
         const ed = vscode.window.activeTextEditor;
         return ed && ed.document.uri.scheme === 'file' ? path.relative(this.root, ed.document.uri.fsPath) : undefined;

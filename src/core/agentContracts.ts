@@ -89,6 +89,8 @@ export interface AgentDeps {
   llm: LlmFn;
   getConfig: (opts: RunOptions) => Promise<LlmConfig> | LlmConfig;
   tools: () => Tool[];
+  /** Defer rarely used tool groups until the model loads them (toolGroups.ts). Missing: on. */
+  deferTools?: () => boolean;
   memory?: () => Promise<string> | string;
   activeFile?: () => string | undefined;
   snapshot?: (turn: number, absPath: string) => Promise<void>;
@@ -96,6 +98,10 @@ export interface AgentDeps {
   restore?: (turn: number) => Promise<string[]>;
   contextLimit?: () => number;
   compactRatio?: () => number;
+  /** infraonAssistant.clearOldToolResults: clear old tool results in long chats (compaction.ts). Default off. */
+  clearOldResults?: () => boolean;
+  /** infraonAssistant.clearFinishedRequests: shrink earlier requests' tool results when a new request starts. Default off. */
+  clearFinishedRequests?: () => boolean;
   /** Internal: marks a sub-agent (no further delegation). */
   subagent?: boolean;
   /** Runs a sub-agent through the session runtime (tracked, visible, saved). Without it, sub-agents run inline, read-only. */
