@@ -11,6 +11,11 @@
  * cline.ts). Each task run is repeated for every agent back to back with the same prompt, time limit and grading, so
  * gateway load drifts hit all agents alike. With a metering proxy (meter.ts) in `meter`, LLM calls, tokens and model
  * time are taken from the proxy for every agent, so they are counted the same way whatever the agent reports.
+ *
+ * Reading the results (failures.ts): every failed run carries the first failing test and its message (`failure`),
+ * every run log ends with the run's LLM calls and tokens, and the reports list each failure, the notes of tasks that
+ * failed (task.json "note") and, with repeats, each repeat's pass rate so a change can be judged against the noise.
+ * onRun is called after every run, so the caller can save results as they come (an aborted suite keeps its numbers).
  */
 import * as fs from 'fs';
 import * as os from 'os';
@@ -26,6 +31,7 @@ import { DiagnoseFirstSetting } from '../core/diagnosis';
 import { SELF_REVIEW_DEFAULT, SelfReviewSetting } from '../core/selfReview';
 import { detectVerifyCommands } from '../core/verify';
 import { DEFAULT_TASK_TIMEOUT_S, EvalTask, solutionDir } from './tasks';
+import { CheckFailure, describeFailure, firstFailure, formatSpread, repeatSpread } from './failures';
 
 export type AgentKind = 'infraon' | 'cline';
 export const AGENT_KINDS: AgentKind[] = ['infraon', 'cline'];
@@ -54,6 +60,8 @@ export interface EvalOptions {
   selfReview?: SelfReviewSetting;
   /** Override the per-task time limit (tests use short ones). */
   timeoutSeconds?: number;
+  /** Called after every run with its result and all results so far (e.g. to save partial results). */
+  onRun?: (result: RunResult, runs: RunResult[]) => void;
 }
 
 export interface EvalDeps { llm: LlmFn }
@@ -78,6 +86,8 @@ export interface RunResult {
   toolCalls: Record<string, number>;
   filesChanged: string[];
   checkOutput: string;
+  /** For a failed run whose check ran: the first failing test and its message (failures.ts). */
+  failure?: CheckFailure;
   logFile: string;
   workDir?: string;
   agentError?: string;
@@ -99,6 +109,10 @@ export interface EvalReport {
   byAgent?: Partial<Record<AgentKind, EvalSummary>>;
   /** Fields the metering proxy wrote into every chat request (equal sampling for all agents), if any. */
   forcedSampling?: Record<string, number>;
+  /** task.json "note" of each task that has one (e.g. a known gap between its prompt and its hidden tests). */
+  notes?: Record<string, string>;
+  /** True while the suite is still running (results saved after each run). */
+  partial?: boolean;
 }
 
 const CHECK_TIMEOUT_MS = 300_000;
@@ -264,13 +278,15 @@ async function runOne(task: EvalTask, run: number, kind: AgentKind, opts: EvalOp
   if (touched.length) { reason = `changed protected files: ${touched.join(', ')}`; }
   else if (!grade.passed) { reason = timedOut ? 'timed out and the check fails' : agentError ? `agent error: ${agentError.slice(0, 200)}` : 'check failed'; }
   const passed = reason === 'passed';
-  fs.writeFileSync(logFile, `${log.join('\n')}\n\nRESULT: ${passed ? 'PASS' : `FAIL (${reason})`}\n`);
+  const failure = passed || touched.length ? undefined : firstFailure(grade.output);
+  note(`usage: ${llmCalls} LLM calls, ${promptTokens} tokens in, ${completionTokens} tokens out, ${(durationMs / 1000).toFixed(1)} s${opts.meter ? `, ${(llmMs / 1000).toFixed(1)} s waiting on the model` : ''}`);
+  fs.writeFileSync(logFile, `${log.join('\n')}\n\nRESULT: ${passed ? 'PASS' : `FAIL (${reason})`}${failure ? `\nFIRST FAILURE: ${describeFailure(failure)}` : ''}\n`);
   if (!opts.keep) { try { fs.rmSync(path.join(base, 'original'), { recursive: true, force: true }); fs.rmSync(work, { recursive: true, force: true }); } catch { /* best effort */ } }
 
   return {
     agent: kind, task: task.name, run, passed, reason, durationMs, llmCalls, promptTokens, completionTokens, llmMs, avgFirstByteMs, failedLlmCalls,
     toolCalls, filesChanged,
-    checkOutput: grade.output.slice(-4000), logFile, ...(opts.keep ? { workDir: work } : {}), ...(agentError ? { agentError } : {}), timedOut,
+    checkOutput: grade.output.slice(-4000), ...(failure ? { failure } : {}), logFile, ...(opts.keep ? { workDir: work } : {}), ...(agentError ? { agentError } : {}), timedOut,
   };
 }
 
@@ -286,15 +302,17 @@ export async function runEval(opts: EvalOptions, deps: EvalDeps): Promise<EvalRe
         opts.print?.(`▶ ${task.name}${repeat > 1 ? ` (run ${r}/${repeat})` : ''}${agents.length > 1 || kind !== 'infraon' ? ` [${kind}]` : ''}`);
         const res = await runOne(task, r, kind, opts, deps);
         runs.push(res);
-        opts.print?.(`  ${res.passed ? 'PASS' : 'FAIL'}  ${(res.durationMs / 1000).toFixed(1)} s, ${res.llmCalls} LLM calls${res.passed ? '' : ` — ${res.reason}`}  (log: ${res.logFile})`);
+        opts.print?.(`  ${res.passed ? 'PASS' : 'FAIL'}  ${(res.durationMs / 1000).toFixed(1)} s, ${res.llmCalls} LLM calls${res.passed ? '' : ` — ${res.reason}${res.failure ? `: ${describeFailure(res.failure)}` : ''}`}  (log: ${res.logFile})`);
+        opts.onRun?.(res, runs);
       }
     }
   }
   const byAgent: Partial<Record<AgentKind, EvalSummary>> = {};
   for (const kind of agents) { byAgent[kind] = summarize(runs.filter((r) => r.agent === kind), opts.tasks.length); }
+  const notes = Object.fromEntries(opts.tasks.filter((t) => t.note).map((t) => [t.name, t.note!]));
   return {
     startedAt, model: opts.llmConfig.model, effort: opts.effort, repeat, agents, runs,
-    summary: summarize(runs, opts.tasks.length), byAgent,
+    summary: summarize(runs, opts.tasks.length), byAgent, ...(Object.keys(notes).length ? { notes } : {}),
   };
 }
 
@@ -351,9 +369,12 @@ export function formatComparison(rep: EvalReport): string {
   const differ = Object.keys(rep.summary.perTask).filter((name) => new Set(agents.map((a) => rep.byAgent?.[a]?.perTask[name]?.passed ?? 0)).size > 1);
   const sampling = rep.forcedSampling && Object.keys(rep.forcedSampling).length
     ? `same sampling for all agents: ${Object.entries(rep.forcedSampling).map(([k, v]) => `${k}=${v}`).join(', ')}` : 'each agent used its own sampling';
+  const spreads = agents.map((a) => [a, formatSpread(repeatSpread(rep.runs.filter((r) => r.agent === a)))]).filter(([, s]) => s);
   return [table(rows), '', table(totals), '',
     `Model ${rep.model}, ${rep.repeat} run(s) per task per agent, ${sampling}.`,
-    differ.length ? `Tasks where results differ: ${differ.join(', ')}` : 'Every task had the same pass count for all agents.'].join('\n');
+    ...spreads.map(([a, s]) => `Pass rate per repeat, ${a}: ${s}`),
+    differ.length ? `Tasks where results differ: ${differ.join(', ')}` : 'Every task had the same pass count for all agents.',
+    ...failureLines(rep)].join('\n');
 }
 
 /** Plain-text table of a report. */
@@ -369,8 +390,25 @@ export function formatReport(rep: EvalReport): string {
   const widths = rows[0].map((_, i) => Math.max(...rows.map((r) => r[i].length)));
   const line = (r: string[]) => r.map((c, i) => c.padEnd(widths[i])).join('  ');
   const s = rep.summary;
+  const spread = formatSpread(repeatSpread(rep.runs));
   return [line(rows[0]), widths.map((w) => '-'.repeat(w)).join('  '), ...rows.slice(1).map(line), '',
-    `Overall: ${s.passed}/${s.runs} runs passed (${(s.passRate * 100).toFixed(0)}%) — model ${rep.model}, effort ${rep.effort}`].join('\n');
+    `Overall: ${s.passed}/${s.runs} runs passed (${(s.passRate * 100).toFixed(0)}%) — model ${rep.model}, effort ${rep.effort}`,
+    ...(spread ? [`Pass rate per repeat: ${spread}`] : []), ...failureLines(rep)].join('\n');
+}
+
+/** The "Failures" section: one line per failed run with its reason and first failing test, then the failed tasks' notes. */
+export function failureLines(rep: EvalReport): string[] {
+  const failed = rep.runs.filter((r) => !r.passed);
+  if (!failed.length) { return []; }
+  const multi = (rep.agents?.length ?? 1) > 1;
+  const out = ['', 'Failures:'];
+  for (const r of failed) {
+    const detail = r.failure ? describeFailure(r.failure) : '';
+    out.push(`  ${r.task} run ${r.run}${multi ? ` [${r.agent}]` : ''}: ${r.reason}${detail ? ` — ${detail}` : ''}`);
+  }
+  const noted = [...new Set(failed.map((r) => r.task))].filter((t) => rep.notes?.[t]);
+  if (noted.length) { out.push('', 'Notes on failed tasks:', ...noted.map((t) => `  ${t}: ${rep.notes![t]}`)); }
+  return out;
 }
 
 /** One line of the results history (eval/results/history.jsonl): enough to compare pass rates across releases. */

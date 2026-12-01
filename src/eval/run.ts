@@ -15,6 +15,8 @@
  *
  * Every task runs in a fresh temp copy of eval/tasks/<task>/repo with the extension's real agent, tools and
  * automatic checks, in Auto-execute mode. Results go to eval-results/<timestamp>.json; logs sit next to them.
+ * The JSON is rewritten after every run (with "partial": true until the suite ends), so a suite cut short by a
+ * network failure or Ctrl+C keeps every finished run's numbers, tokens included.
  * --filter matches task names, tags, difficulty and language. Tasks whose toolchain (task.json "requires") is
  * missing here are skipped and listed. --history appends a one-line summary (date, extension version, model,
  * pass rate, per-task results, repeat count) to eval/results/history.jsonl, which git ignores; see eval/README.md.
@@ -33,7 +35,7 @@ import { Effort, isEffort } from '../core/policy';
 import { SELF_REVIEW_DEFAULT, SelfReviewSetting } from '../core/selfReview';
 import { ClineConfig, clineLauncher, findCline, setupClineHome } from './cline';
 import { Meter, startMeter } from './meter';
-import { AgentKind, appendHistory, formatReport, historyEntry, runEval } from './runner';
+import { AgentKind, appendHistory, formatReport, historyEntry, RunResult, runEval } from './runner';
 import { findTasksDir, loadTasks, missingToolchains } from './tasks';
 
 interface Args {
@@ -144,16 +146,21 @@ async function main(): Promise<number> {
     ? { baseUrl: meter.url, apiKey: meter.agentKey, model, ...sampling, allowSelfSigned: false }
     : { baseUrl, apiKey, model, ...sampling, allowSelfSigned };
 
+  const file = path.join(outDir, `${stamp}.json`);
+  const startedAt = new Date().toISOString();
+  const savePartial = (runs: RunResult[]) => {
+    try { fs.writeFileSync(file, `${JSON.stringify({ startedAt, model, effort: args.effort, repeat: args.repeat, agents: args.agents, partial: true, runs }, null, 2)}\n`); } catch { /* the final write reports problems */ }
+  };
   console.log(`Running ${tasks.length} task(s) × ${args.repeat} with ${model} (effort ${args.effort}, self-review ${args.selfReview}${args.diagnoseFirst === 'auto' ? ', diagnose-first on' : ''})${comparing ? ` for ${args.agents.join(' and ')}` : ''}\n`);
   let report;
   try {
     report = await runEval({
       tasks, effort: args.effort, repeat: args.repeat, keep: args.keep, logDir, print: (l) => console.log(l),
       llmConfig, agents: args.agents, meter, cline, diagnoseFirst: args.diagnoseFirst, selfReview: args.selfReview,
+      onRun: (_r, runs) => savePartial(runs),
     }, { llm: streamChat });
     if (meter) { report.forcedSampling = meter.forced(); }
   } finally { await meter?.close(); }
-  const file = path.join(outDir, `${stamp}.json`);
   fs.writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
   console.log(`\n${formatReport(report)}\n\nResults: ${file}\nLogs:    ${logDir}`);
   if (args.history && !args.agents.includes('infraon')) { console.log('History: not written (only this extension\'s runs go into it).'); }

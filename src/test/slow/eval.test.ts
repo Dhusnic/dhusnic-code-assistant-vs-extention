@@ -132,6 +132,8 @@ test('eval runner: a run that fixes the bug passes, with stats and a log', async
   assert.ok((r.toolCalls.run_command ?? 0) >= 1, 'the automatic project checks ran');
   assert.deepEqual(rep.summary, { tasks: 1, runs: 1, passed: 1, passRate: 1, perTask: { 'fix-off-by-one': { passed: 1, runs: 1 } } });
   assert.match(fs.readFileSync(r.logFile, 'utf8'), /RESULT: PASS/);
+  assert.match(fs.readFileSync(r.logFile, 'utf8'), /usage: 3 LLM calls, 300 tokens in, \d+ tokens out, [\d.]+ s/, 'the log records the run\'s usage');
+  assert.equal(r.failure, undefined);
   assert.ok(lines.some((l) => /PASS/.test(l)));
   assert.match(formatReport(rep), /Overall: 1\/1 runs passed \(100%\)/);
 
@@ -160,11 +162,31 @@ test('eval runner: editing the protected tests to make them pass is a failure', 
 
 test('eval runner: an agent that does nothing fails, repeat counts every run', async () => {
   const fake = scripted([text('I looked at it.')]);
-  const rep = await runEval({ tasks: [task('bug-no-test')], llmConfig: CFG, effort: 'low', repeat: 2, logDir: await tmpDir() }, { llm: fake.llm });
+  const seen: number[] = [];
+  const rep = await runEval({ tasks: [task('bug-no-test')], llmConfig: CFG, effort: 'low', repeat: 2, logDir: await tmpDir(), onRun: (_r, runs) => seen.push(runs.length) }, { llm: fake.llm });
   assert.equal(rep.runs.length, 2);
+  assert.deepEqual(seen, [1, 2], 'onRun sees every run as it finishes');
   assert.deepEqual(rep.runs.map((r) => r.reason), ['check failed', 'check failed']);
   assert.equal(rep.summary.passRate, 0);
-  assert.match(formatReport(rep), /bug-no-test\s+0\/2/);
+  const report = formatReport(rep);
+  assert.match(report, /bug-no-test\s+0\/2/);
+  // Each failed run names its first failing test, in the result, the log and the report.
+  const f = rep.runs[0].failure;
+  assert.ok(f?.test && f.message, `failure recorded: ${JSON.stringify(f)}`);
+  assert.match(fs.readFileSync(rep.runs[0].logFile, 'utf8'), /FIRST FAILURE: /);
+  assert.match(report, /Failures:\n {2}bug-no-test run 1: check failed — /);
+  assert.match(report, /Pass rate per repeat: 0\.0%, 0\.0% \(range 0\.0 pts; one task = 100\.0 pts\)/);
+});
+
+test('eval: a task note is validated, carried into the report and shown when the task fails', async () => {
+  const dir = await tmpDir();
+  assert.ok(validateTask({ name: 'n', prompt: 'p', check: 'c', note: '' }, dir).some((e) => /"note"/.test(e)));
+  assert.ok(task('api-options-object').note, 'api-options-object explains its stricter hidden test');
+  const fake = scripted([text('I looked at it.')]);
+  const noted = { ...task('bug-no-test'), note: 'A known gap.' };
+  const rep = await runEval({ tasks: [noted], llmConfig: CFG, effort: 'low', logDir: await tmpDir() }, { llm: fake.llm });
+  assert.deepEqual(rep.notes, { 'bug-no-test': 'A known gap.' });
+  assert.match(formatReport(rep), /Notes on failed tasks:\n {2}bug-no-test: A known gap\./);
 });
 
 test('eval runner: the time limit cancels a stuck agent', async () => {

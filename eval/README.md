@@ -13,9 +13,15 @@ npm run eval -- --repeat 3 --history
 ```
 
 - `--filter <regex>` runs matching task names only; `--effort low|medium|high|max` sets the effort (default medium).
-- `--repeat N` runs each task N times; the report gives the pass rate per task and overall.
+- `--repeat N` runs each task N times; the report gives the pass rate per task and overall, and the pass rate of each
+  repeat. The range between repeats is the noise: a change smaller than it is not a measured gain. Use `--repeat 5`
+  when comparing changes worth only a few points.
 - `--history` appends one JSON line (date, extension version, model, effort, pass rate, per-task results, repeat
   count) to `eval/results/history.jsonl`, which git ignores. Compare the line for a release with the previous one.
+- Each failed run is listed under "Failures" with its first failing test and message (also in the JSON as `failure`
+  and at the end of its log). Every log ends with a `usage:` line: LLM calls, tokens in and out, and time.
+- `eval-results/<stamp>.json` is rewritten after every run (`"partial": true` until the end), so a suite cut short
+  keeps the finished runs.
 - Tasks whose toolchain is missing (`"requires": ["python"]` without Python 3 on PATH) are skipped and listed.
 
 ## Comparing with Cline
@@ -40,7 +46,8 @@ npm run eval -- --agent both --cline D:\tools\cline --repeat 3
 
 ```
 eval/tasks/<name>/
-  task.json        name, prompt, check, hiddenTests, difficulty, language, tags, requires, mustNotChange, timeoutSeconds
+  task.json        name, prompt, check, hiddenTests, difficulty, language, tags, requires, mustNotChange, timeoutSeconds,
+                   note (shown in reports when the task fails, e.g. a hidden test stricter than the prompt)
   repo/            the starting repository the agent works in
   hidden/          files copied in only after the agent finishes (graders and hidden tests)
   solution/        the reference solution: files that replace or add to repo/ (never shown to the agent)
