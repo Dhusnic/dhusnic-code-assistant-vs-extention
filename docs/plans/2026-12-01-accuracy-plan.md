@@ -105,6 +105,8 @@ The per-run logs also don't record tokens. That is why the token cost of self-re
 
 ## 4. Plan
 
+**Status (2026-12-01):** Phase 0 is on branch `acc/phase0-eval-hygiene`. Phases 1 and 2 are on `acc/requirements-gate`: the `record_requirements` tool, the end-of-turn gate, the assertion check and the prompt rules, behind the `infraonAssistant.requirementChecklist` setting (on by default) and the eval's `--requirements on|off`. They have not been measured against the gateway yet.
+
 The phases are ordered by gain for effort. Each one is small enough to measure alone. Every new or changed file starts with a design comment, `src/core/**` stays free of `vscode`, and the tests use the fakes in `src/test/helpers.ts`.
 
 ### Phase 0: eval hygiene (half a day). Do this first, so the gains of later phases can be measured.

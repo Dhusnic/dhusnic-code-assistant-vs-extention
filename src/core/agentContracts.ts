@@ -125,6 +125,8 @@ export interface AgentDeps {
   diagnostics?: EditDiagnostics;
   /** infraonAssistant.selfReview: review the turn's diff with a fresh model call before finishing (selfReview.ts). Missing = off. */
   selfReview?: () => SelfReviewSetting;
+  /** infraonAssistant.requirementChecklist: before a turn that changed code ends, the request's rules must be recorded and proven (requirements.ts). Missing = off. */
+  requirements?: () => boolean;
   /** infraonAssistant.planFirst: hold the turn's first file change until a task list exists (planFirst.ts). Missing = off. */
   planFirst?: () => PlanFirstSetting;
   /** infraonAssistant.diagnoseFirst: on a bug fix, lock source edits until the root cause is proven (diagnosis.ts). Missing = off. */

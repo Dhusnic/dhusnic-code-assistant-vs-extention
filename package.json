@@ -367,6 +367,12 @@
                         "description": "Before finishing a request that changed files, the agent has the model review the diff against the request in a fresh conversation (one extra model call) and fixes what it finds. Runs at most once per request. In the eval it raised the pass rate from 80.0% to 83.3% and took about 45% more time and tokens per task. Also switchable in the sidebar.",
                         "order": 0
                     },
+                    "infraonAssistant.requirementChecklist": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Before finishing a request that changed code, the agent records each requirement stated in the request (quoted word for word) with a command that proves it, and runs those checks after its last change. It is reminded once to write the list and once to run unproven checks; the summary says which requirements were proven.",
+                        "order": 0
+                    },
                     "infraonAssistant.planFirst": {
                         "type": "string",
                         "enum": [

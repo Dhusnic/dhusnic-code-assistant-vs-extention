@@ -119,8 +119,8 @@ test('eval runner: a run that fixes the bug passes, with stats and a log', async
     text('Fixed both off-by-one bugs.'),
   ]);
   const lines: string[] = [];
-  // Self-review off: this test counts the scripted calls exactly (the review's extra call is covered below).
-  const rep = await runEval({ tasks: [task('fix-off-by-one')], llmConfig: CFG, effort: 'medium', logDir, print: (l) => lines.push(l), selfReview: 'off' }, { llm: fake.llm });
+  // Self-review and the requirement checklist off: this test counts the scripted calls exactly (both are covered below).
+  const rep = await runEval({ tasks: [task('fix-off-by-one')], llmConfig: CFG, effort: 'medium', logDir, print: (l) => lines.push(l), selfReview: 'off', requirements: false }, { llm: fake.llm });
   const r = rep.runs[0];
   assert.equal(r.passed, true, `${r.reason}\n${fs.readFileSync(r.logFile, 'utf8')}`);
   assert.equal(r.reason, 'passed');
@@ -144,9 +144,27 @@ test('eval runner: a run that fixes the bug passes, with stats and a log', async
     text('Fixed both off-by-one bugs.'),
     text('LGTM'),
   ]);
-  const byDefault = (await runEval({ tasks: [task('fix-off-by-one')], llmConfig: CFG, effort: 'medium', logDir: await tmpDir() }, { llm: again.llm })).runs[0];
+  const byDefault = (await runEval({ tasks: [task('fix-off-by-one')], llmConfig: CFG, effort: 'medium', logDir: await tmpDir(), requirements: false }, { llm: again.llm })).runs[0];
   assert.equal(byDefault.passed, true, byDefault.reason);
   assert.equal(byDefault.llmCalls, 4, 'the default reviews the change once');
+});
+
+test('eval runner: by default the agent records the requirements and proves them before it finishes', async () => {
+  const check = `node -e "const assert=require('assert'); const { paginate } = require('./src/paginate'); assert.deepStrictEqual(paginate([1,2,3,4,5], 1, 2), [1,2]); assert.deepStrictEqual(paginate([1,2,3,4,5], 3, 2), [5])"`;
+  const fake = scripted([
+    call('read_file', { path: 'src/paginate.js' }, 'r1'),
+    call('write_file', { path: 'src/paginate.js', content: PAGINATE_FIXED }, 'w1'),
+    text('Fixed both off-by-one bugs.'),
+    call('record_requirements', { items: [{ quote: 'Pages are numbered from 1', expect: 'page 1 is the first two items, page 3 the last one', check }] }, 'q1'),
+    call('run_command', { command: check }, 'x1'),
+    text('Every requirement is proven.'),
+  ]);
+  const r = (await runEval({ tasks: [task('fix-off-by-one')], llmConfig: CFG, effort: 'medium', logDir: await tmpDir(), selfReview: 'off' }, { llm: fake.llm })).runs[0];
+  const log = fs.readFileSync(r.logFile, 'utf8');
+  assert.equal(r.passed, true, `${r.reason}\n${log}`);
+  assert.equal(r.llmCalls, 6, 'one reminder for the checklist, then the check runs');
+  assert.match(log, /info: Asked for the requirement checklist\./);
+  assert.match(log, /Requirements: 1\/1 proven after the last change\./);
 });
 
 test('eval runner: editing the protected tests to make them pass is a failure', async () => {
@@ -208,9 +226,9 @@ test('eval runner: an LLM error is recorded, and the repo is still graded', asyn
 /* ------------------------------------------------------------------ CLI arguments */
 
 test('eval CLI: arguments', () => {
-  assert.deepEqual(parseArgs([]), { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false, selfReview: 'always' });
+  assert.deepEqual(parseArgs([]), { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false, selfReview: 'always', requirements: true });
   assert.deepEqual(parseArgs(['--filter', 'rename', '--effort', 'high', '--repeat', '3', '--keep', '--model', 'qwen']),
-    { effort: 'high', repeat: 3, keep: true, filter: 'rename', model: 'qwen', agents: ['infraon'], nativeSampling: false, selfReview: 'always' });
+    { effort: 'high', repeat: 3, keep: true, filter: 'rename', model: 'qwen', agents: ['infraon'], nativeSampling: false, selfReview: 'always', requirements: true });
   assert.match(String(parseArgs(['--effort', 'huge'])), /--effort must be/);
   assert.match(String(parseArgs(['--repeat', '0'])), /--repeat must be/);
   assert.match(String(parseArgs(['--filter'])), /needs a value/);

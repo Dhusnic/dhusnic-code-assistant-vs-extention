@@ -541,6 +541,7 @@ export class Hub {
       snapshot: (turn, abs) => checkpoints.snapshot(turn, abs),
       restore: (turn) => checkpoints.restore(turn),
       selfReview: sub ? undefined : () => this.selfReviewSetting(),
+      requirements: sub ? undefined : () => this.cfg.get<boolean>('requirementChecklist', true) !== false,
       planFirst: sub ? undefined : () => parsePlanFirstSetting(this.cfg.get<string>('planFirst', 'max')),
       diagnoseFirst: sub ? undefined : () => parseDiagnoseFirstSetting(this.cfg.get<string>('diagnoseFirst', 'auto')),
       original: (turn, abs) => checkpoints.originalIn(turn, abs),

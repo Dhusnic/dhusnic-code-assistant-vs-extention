@@ -13,6 +13,8 @@
  *   planFirst.ts       holds the turn's first file change until the model has written a task list (once per turn)
  *   diagnosis.ts       on a bug fix, holds source changes until record_diagnosis proves the root cause; the reproduction
  *                      then becomes a check that must pass before the turn ends
+ *   requirements.ts    before a turn that changed code ends: the request's rules, quoted, each proven by a command that
+ *                      passed after the last change (record_requirements); reminds once for the list, once for the runs
  */
 import { ChatMessage, StreamResult, ToolCall, ToolSpec } from './llm';
 import { contextLimitFromError, isContextLengthError } from './modelInfo';
@@ -31,6 +33,7 @@ import { LoopGuard, withNudge } from './loopGuard';
 import { EDIT_STAT_TOOLS } from './editStats';
 import { AgentDeps, AgentUi, ApprovalRequest, QueuedInput, RunOptions, ToolRequest } from './agentContracts';
 import { selfReview, shouldSelfReview } from './selfReview';
+import { REQUIREMENTS_SPEC, REQUIREMENTS_TOOL, RequirementsState, acceptedMessage, validateRequirements } from './requirements';
 import { PlanFirstGate, planFirstActive, planFirstMessage } from './planFirst';
 import { DIAGNOSE_FIRST_REMINDER, DIAGNOSIS_SPEC, DIAGNOSIS_TOOL, DiagnosisState, MAX_HOLDS, evaluateDiagnosis, holdMessage, isReproductionPath, looksLikeBugReport, reproCheck, verdictMessage } from './diagnosis';
 import { CHECK_OUTPUT_CHARS, CheckCommand, DOC_FILE, NOT_RUN, checkFailureMessage, checkLabel, checkRoundsFor, checksPromptSection, digestCheckOutput, exitCodeOf, narrowCheck, narrowedLabel, sameDigest, scopeChecks } from './checks';
@@ -100,6 +103,10 @@ export class Agent {
 
   /** The bug fix in progress, when diagnose-first locks source edits (diagnosis.ts); may span turns. */
   private diag?: DiagnosisState;
+  /** This turn's requirement checklist (requirements.ts); undefined when the setting is off or for a sub-agent. */
+  private reqs?: RequirementsState;
+  /** What the user asked in this turn (the message and anything sent mid-turn): quotes are checked against it. */
+  private turnRequest = '';
 
   constructor(protected deps: AgentDeps) {}
 
@@ -338,7 +345,8 @@ export class Agent {
     const skill = this.deps.skills ? skillToolSpec(this.deps.skills()) : undefined;
     // Offered only during a bug fix, so other requests do not pay for its definition.
     const diagnosis = this.diag && !this.deps.subagent ? [DIAGNOSIS_SPEC] : [];
-    return [...specs, TODO_SPEC, ...diagnosis, ...(skill ? [skill] : []), ...delegation, ...(mode === 'plan' ? [PLAN_SPEC] : [])];
+    const requirements = this.reqs && mode !== 'plan' ? [REQUIREMENTS_SPEC] : [];
+    return [...specs, TODO_SPEC, ...diagnosis, ...requirements, ...(skill ? [skill] : []), ...delegation, ...(mode === 'plan' ? [PLAN_SPEC] : [])];
   }
 
   /** `display` is the text shown in the UI when `userText` was expanded (e.g. @file attachments). */
@@ -353,6 +361,8 @@ export class Agent {
     const content = `${userText}${active ? `\n\n(Active editor file: ${active})` : ''}${lockNote}`;
     const shown = display ?? (content !== userText ? userText : undefined);
     this.history.push({ role: 'user', content, ...(shown && shown !== content ? { display: shown } : {}), at: Date.now() });
+    this.turnRequest = userText;
+    this.reqs = !this.deps.subagent && this.deps.requirements?.() ? new RequirementsState() : undefined;
     this.abort = new AbortController();
     const { signal } = this.abort;
     const run: RunOptions = { ...opts };
@@ -523,6 +533,15 @@ export class Agent {
             this.history.push({ role: 'user', content: `Before you finish: run the reproduction \`${this.diag.repro.command}\` again with run_command and confirm from its output that the bug is gone. If it is not, the diagnosis was wrong: investigate again.`, display: 'Asked to re-run the reproduction' });
             continue;
           }
+          // A turn that changed code: the request's rules must be listed and each proven after the last change (requirements.ts).
+          if (this.reqs && run.mode !== 'plan' && !checksUnresolved && this.changedCode()) {
+            const nudge = this.reqs.nextNudge();
+            if (nudge) {
+              ui.info(`${nudge.display}.`);
+              this.history.push({ role: 'user', content: nudge.content, display: nudge.display });
+              continue;
+            }
+          }
           // Once per turn that changed files: a fresh-context review of the diff; issues go back to the model (selfReview.ts).
           if (!reviewed && !checksUnresolved && shouldSelfReview(this.deps.selfReview?.(), run.effort, run.mode, !!this.deps.subagent, this.track.abs.size)) {
             reviewed = true;
@@ -658,6 +677,12 @@ export class Agent {
       this.track.changed.add(this.displayPath(abs));
     }
     this.track.verified = [];
+    this.reqs?.changed();
+  }
+
+  /** Whether this turn changed anything besides documentation (a tool name stands for a change with no path). */
+  private changedCode(): boolean {
+    return [...this.track.changed].some((f) => !DOC_FILE.test(f));
   }
 
   /** A path for the summary: relative to the workspace root when inside it, with forward slashes. */
@@ -700,9 +725,11 @@ export class Agent {
         this.track.changed.add(this.displayPath(abs));
       } else { this.track.changed.add(name); }
       this.track.verified = [];
+      this.reqs?.changed();
       return true;
     }
     if (name === 'run_command' && typeof args.command === 'string' && !changedFiles) {
+      this.reqs?.noteRun(args.command, exitCodeOf(result));
       const label = checkLabel(args.command);
       this.track.verified = this.track.verified.filter((v) => v.label !== label);
       this.track.verified.push({ label, ok: exitCodeOf(result) === 0 });
@@ -724,7 +751,8 @@ export class Agent {
       : docsOnly ? `${files} (documentation only; no checks needed).`
         : `${files}. Not verified: no build, test, lint or diagnostics check ran after the last change.`;
     ui.verification?.({ changed: [...changed], checks: verified.map((v) => ({ ...v })) });
-    ui.info(summary);
+    const reqs = this.reqs?.summary();
+    ui.info(reqs ? `${summary}\n${reqs}` : summary);
   }
 
   /** The project's checks; sub-agents skip them (the parent checks the combined result). */
@@ -781,6 +809,7 @@ export class Agent {
     const items = [...this.queuedBuffer.splice(0), ...(this.pendingInput?.() ?? [])];
     if (!items.length) { return; }
     this.history.push({ role: 'user', content: queuedMessageText(items.map((q) => q.text)), display: items.map((q) => q.display).join('\n\n'), at: Date.now() });
+    this.turnRequest += `\n\n${items.map((q) => q.text).join('\n\n')}`;
     ui.userInjected?.(items);
   }
 
@@ -962,6 +991,22 @@ export class Agent {
     return finish(verdict.status === 'accepted', verdictMessage(verdict));
   }
 
+  /** record_requirements: checks the quotes against the request and records the checklist (requirements.ts). */
+  private execRequirements(id: string, rawArgs: string, ui: AgentUi): string {
+    const finish = (ok: boolean, text: string): string => { ui.toolEnd(id, ok, text.slice(0, 4000)); return text; };
+    let args: unknown = {};
+    let parsed = true;
+    try { args = JSON.parse(rawArgs || '{}'); } catch { parsed = false; }
+    const n = Array.isArray((args as any)?.items) ? (args as any).items.length : 0;
+    ui.toolStart(id, REQUIREMENTS_TOOL, 'meta', rawArgs, `Recorded ${n} requirement${n === 1 ? '' : 's'}`);
+    if (!this.reqs) { return finish(false, 'ERROR: no requirement checklist is needed now. Continue the task.'); }
+    if (!parsed) { return finish(false, `ERROR: the arguments were not valid JSON. Call ${REQUIREMENTS_TOOL} again.`); }
+    const v = validateRequirements(args, this.turnRequest);
+    if ('error' in v) { return finish(false, `ERROR: ${v.error}. Call ${REQUIREMENTS_TOOL} again with the full corrected list.`); }
+    this.reqs.record(v.items);
+    return finish(true, acceptedMessage(v.items, v.warnings));
+  }
+
   /** The reproduction as a check, while it failed before the fix: it must pass now. */
   private reproToRun(): CheckCommand | undefined {
     const d = this.diag;
@@ -1070,6 +1115,7 @@ export class Agent {
     if (name === QUESTION_TOOL) { return this.execQuestion(id, rawArgs, ui, signal); }
     if (name === TODO_TOOL) { return this.execTodo(id, rawArgs, ui); }
     if (name === DIAGNOSIS_TOOL) { return this.execDiagnosis(id, rawArgs, ui); }
+    if (name === REQUIREMENTS_TOOL) { return this.execRequirements(id, rawArgs, ui); }
     if (name === SKILL_TOOL && this.deps.skills) { return this.execSkill(id, rawArgs, ui); }
     const tool = this.toolFor(name);
     if (!tool) { ui.toolStart(id, name, 'exec', rawArgs, name); ui.toolEnd(id, false, `unknown tool ${name}`); return `ERROR: unknown tool ${name}`; }

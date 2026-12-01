@@ -6,6 +6,7 @@
  *                   [--agent infraon|cline|both] [--cline <path>] [--cline-thinking <level>] [--native-sampling]
  *                   [--diagnose-first auto|off]   (the diagnose-first lock, diagnosis.ts; default off)
  *                   [--self-review off|high|always]   (infraonAssistant.selfReview, selfReview.ts; default always, as in the extension)
+ *                   [--requirements on|off]   (infraonAssistant.requirementChecklist, requirements.ts; default on, as in the extension)
  *
  * Environment (never prompted for):
  *   INFRAON_EVAL_BASE_URL          the gateway, e.g. https://llm.internal/v1
@@ -42,13 +43,14 @@ interface Args {
   tasks?: string; filter?: string; model?: string; effort: Effort; repeat: number; keep: boolean; history?: string;
   agents: AgentKind[]; cline?: string; clineThinking?: string; nativeSampling: boolean; diagnoseFirst?: 'auto' | 'off';
   selfReview: SelfReviewSetting;
+  requirements: boolean;
 }
 
 /** Marks "use the default history file" until the tasks folder is known. */
 export const DEFAULT_HISTORY = '<default>';
 
 export function parseArgs(argv: string[]): Args | string {
-  const a: Args = { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false, selfReview: SELF_REVIEW_DEFAULT };
+  const a: Args = { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false, selfReview: SELF_REVIEW_DEFAULT, requirements: true };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const val = () => { const v = argv[++i]; if (v === undefined) { throw new Error(`${k} needs a value`); } return v; };
@@ -72,6 +74,7 @@ export function parseArgs(argv: string[]): Args | string {
         case '--native-sampling': a.nativeSampling = true; break;
         case '--diagnose-first': { const v = val(); if (v !== 'auto' && v !== 'off') { return `--diagnose-first must be auto or off (got ${v})`; } a.diagnoseFirst = v; break; }
         case '--self-review': { const v = val(); if (v !== 'off' && v !== 'high' && v !== 'always') { return `--self-review must be off, high or always (got ${v})`; } a.selfReview = v; break; }
+        case '--requirements': { const v = val(); if (v !== 'on' && v !== 'off') { return `--requirements must be on or off (got ${v})`; } a.requirements = v === 'on'; break; }
         case '--help': case '-h': return 'help';
         default: return `unknown option ${k}`;
       }
@@ -81,7 +84,7 @@ export function parseArgs(argv: string[]): Args | string {
 }
 
 const USAGE = 'Usage: npm run eval -- [--tasks <dir>] [--filter <regex>] [--model <id>] [--effort low|medium|high|max] [--repeat N] [--keep] [--history | --history-file <file>]\n'
-  + '                    [--agent infraon|cline|both] [--cline <path to cline install>] [--cline-thinking none|low|medium|high|xhigh] [--native-sampling] [--diagnose-first auto|off] [--self-review off|high|always]';
+  + '                    [--agent infraon|cline|both] [--cline <path to cline install>] [--cline-thinking none|low|medium|high|xhigh] [--native-sampling] [--diagnose-first auto|off] [--self-review off|high|always] [--requirements on|off]';
 
 /** The extension version from the package.json above this file (out/eval or src/eval), or "unknown". */
 export function extensionVersion(start = __dirname): string {
@@ -151,12 +154,12 @@ async function main(): Promise<number> {
   const savePartial = (runs: RunResult[]) => {
     try { fs.writeFileSync(file, `${JSON.stringify({ startedAt, model, effort: args.effort, repeat: args.repeat, agents: args.agents, partial: true, runs }, null, 2)}\n`); } catch { /* the final write reports problems */ }
   };
-  console.log(`Running ${tasks.length} task(s) × ${args.repeat} with ${model} (effort ${args.effort}, self-review ${args.selfReview}${args.diagnoseFirst === 'auto' ? ', diagnose-first on' : ''})${comparing ? ` for ${args.agents.join(' and ')}` : ''}\n`);
+  console.log(`Running ${tasks.length} task(s) × ${args.repeat} with ${model} (effort ${args.effort}, self-review ${args.selfReview}, requirements ${args.requirements ? 'on' : 'off'}${args.diagnoseFirst === 'auto' ? ', diagnose-first on' : ''})${comparing ? ` for ${args.agents.join(' and ')}` : ''}\n`);
   let report;
   try {
     report = await runEval({
       tasks, effort: args.effort, repeat: args.repeat, keep: args.keep, logDir, print: (l) => console.log(l),
-      llmConfig, agents: args.agents, meter, cline, diagnoseFirst: args.diagnoseFirst, selfReview: args.selfReview,
+      llmConfig, agents: args.agents, meter, cline, diagnoseFirst: args.diagnoseFirst, selfReview: args.selfReview, requirements: args.requirements,
       onRun: (_r, runs) => savePartial(runs),
     }, { llm: streamChat });
     if (meter) { report.forcedSampling = meter.forced(); }
