@@ -119,7 +119,8 @@ test('eval runner: a run that fixes the bug passes, with stats and a log', async
     text('Fixed both off-by-one bugs.'),
   ]);
   const lines: string[] = [];
-  const rep = await runEval({ tasks: [task('fix-off-by-one')], llmConfig: CFG, effort: 'medium', logDir, print: (l) => lines.push(l) }, { llm: fake.llm });
+  // Self-review off: this test counts the scripted calls exactly (the review's extra call is covered below).
+  const rep = await runEval({ tasks: [task('fix-off-by-one')], llmConfig: CFG, effort: 'medium', logDir, print: (l) => lines.push(l), selfReview: 'off' }, { llm: fake.llm });
   const r = rep.runs[0];
   assert.equal(r.passed, true, `${r.reason}\n${fs.readFileSync(r.logFile, 'utf8')}`);
   assert.equal(r.reason, 'passed');
@@ -133,6 +134,17 @@ test('eval runner: a run that fixes the bug passes, with stats and a log', async
   assert.match(fs.readFileSync(r.logFile, 'utf8'), /RESULT: PASS/);
   assert.ok(lines.some((l) => /PASS/.test(l)));
   assert.match(formatReport(rep), /Overall: 1\/1 runs passed \(100%\)/);
+
+  // By default (as in the extension) the run that changed a file gets a self-review: one more model call.
+  const again = scripted([
+    call('read_file', { path: 'src/paginate.js' }, 'r1'),
+    call('write_file', { path: 'src/paginate.js', content: PAGINATE_FIXED }, 'w1'),
+    text('Fixed both off-by-one bugs.'),
+    text('LGTM'),
+  ]);
+  const byDefault = (await runEval({ tasks: [task('fix-off-by-one')], llmConfig: CFG, effort: 'medium', logDir: await tmpDir() }, { llm: again.llm })).runs[0];
+  assert.equal(byDefault.passed, true, byDefault.reason);
+  assert.equal(byDefault.llmCalls, 4, 'the default reviews the change once');
 });
 
 test('eval runner: editing the protected tests to make them pass is a failure', async () => {
