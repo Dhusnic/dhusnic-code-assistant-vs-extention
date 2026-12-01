@@ -369,8 +369,8 @@
                     },
                     "infraonAssistant.requirementChecklist": {
                         "type": "boolean",
-                        "default": true,
-                        "description": "Before finishing a request that changed code, the agent records each requirement stated in the request (quoted word for word) with a command that proves it, and runs those checks after its last change. It is reminded once to write the list and once to run unproven checks; the summary says which requirements were proven.",
+                        "default": false,
+                        "description": "Before finishing a request that changed code, the agent records each requirement stated in the request (quoted word for word) with a command that proves it, and runs those checks after its last change. It is reminded once to write the list and once to run unproven checks; the summary says which requirements were proven. Off by default: in the eval it raised the pass rate on the weakest tasks from 70.0% to 76.7%, within run-to-run noise, at about 2.7x the tokens and 1.6x the time per task.",
                         "order": 0
                     },
                     "infraonAssistant.planFirst": {

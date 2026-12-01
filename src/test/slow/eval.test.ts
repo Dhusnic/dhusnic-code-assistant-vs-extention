@@ -149,7 +149,7 @@ test('eval runner: a run that fixes the bug passes, with stats and a log', async
   assert.equal(byDefault.llmCalls, 4, 'the default reviews the change once');
 });
 
-test('eval runner: by default the agent records the requirements and proves them before it finishes', async () => {
+test('eval runner: with the checklist on, the agent records the requirements and proves them before it finishes', async () => {
   const check = `node -e "const assert=require('assert'); const { paginate } = require('./src/paginate'); assert.deepStrictEqual(paginate([1,2,3,4,5], 1, 2), [1,2]); assert.deepStrictEqual(paginate([1,2,3,4,5], 3, 2), [5])"`;
   const fake = scripted([
     call('read_file', { path: 'src/paginate.js' }, 'r1'),
@@ -159,7 +159,7 @@ test('eval runner: by default the agent records the requirements and proves them
     call('run_command', { command: check }, 'x1'),
     text('Every requirement is proven.'),
   ]);
-  const r = (await runEval({ tasks: [task('fix-off-by-one')], llmConfig: CFG, effort: 'medium', logDir: await tmpDir(), selfReview: 'off' }, { llm: fake.llm })).runs[0];
+  const r = (await runEval({ tasks: [task('fix-off-by-one')], llmConfig: CFG, effort: 'medium', logDir: await tmpDir(), selfReview: 'off', requirements: true }, { llm: fake.llm })).runs[0];
   const log = fs.readFileSync(r.logFile, 'utf8');
   assert.equal(r.passed, true, `${r.reason}\n${log}`);
   assert.equal(r.llmCalls, 6, 'one reminder for the checklist, then the check runs');
@@ -226,9 +226,9 @@ test('eval runner: an LLM error is recorded, and the repo is still graded', asyn
 /* ------------------------------------------------------------------ CLI arguments */
 
 test('eval CLI: arguments', () => {
-  assert.deepEqual(parseArgs([]), { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false, selfReview: 'always', requirements: true });
+  assert.deepEqual(parseArgs([]), { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false, selfReview: 'always', requirements: false });
   assert.deepEqual(parseArgs(['--filter', 'rename', '--effort', 'high', '--repeat', '3', '--keep', '--model', 'qwen']),
-    { effort: 'high', repeat: 3, keep: true, filter: 'rename', model: 'qwen', agents: ['infraon'], nativeSampling: false, selfReview: 'always', requirements: true });
+    { effort: 'high', repeat: 3, keep: true, filter: 'rename', model: 'qwen', agents: ['infraon'], nativeSampling: false, selfReview: 'always', requirements: false });
   assert.match(String(parseArgs(['--effort', 'huge'])), /--effort must be/);
   assert.match(String(parseArgs(['--repeat', '0'])), /--repeat must be/);
   assert.match(String(parseArgs(['--filter'])), /needs a value/);

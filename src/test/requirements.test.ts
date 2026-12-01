@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import * as fsSync from 'fs';
 import { Agent } from '../core/agent';
 import { createFsTools } from '../core/fstools';
 import { LlmFn, StreamResult, ToolSpec } from '../core/llm';
@@ -181,4 +182,11 @@ test('agent: a mid-turn message counts as part of the request for quotes', async
   await s.agent.send('set a to 2', opts(), s.ui);
   const results = s.history().filter((m: any) => m.role === 'tool').map((m: any) => m.content as string);
   assert.ok(results.some((r) => /^Recorded 1 requirement/.test(r)), results.join('\n---\n'));
+});
+
+test('the checklist is off by default in package.json (measured: a gain within noise at about 2.7x the tokens)', () => {
+  const pkg = JSON.parse(fsSync.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8'));
+  const setting = pkg.contributes.configuration.flatMap((c: any) => Object.entries(c.properties ?? {})).find(([k]: [string]) => k === 'infraonAssistant.requirementChecklist')?.[1] as any;
+  assert.equal(setting?.type, 'boolean');
+  assert.equal(setting.default, false);
 });

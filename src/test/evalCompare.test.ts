@@ -176,8 +176,8 @@ test('eval args: --self-review defaults to the extension default and accepts its
   assert.ok(typeof a !== 'string');
   assert.equal(a.selfReview, 'high');
   assert.match(String(parseArgs(['--self-review', 'sometimes'])), /off, high or always/);
-  assert.equal(d.requirements, true, 'the requirement checklist is on by default, as in the extension');
-  assert.equal((parseArgs(['--requirements', 'off']) as any).requirements, false);
+  assert.equal(d.requirements, false, 'the requirement checklist is off by default, as in the extension');
+  assert.equal((parseArgs(['--requirements', 'on']) as any).requirements, true);
   assert.match(String(parseArgs(['--requirements', 'maybe'])), /on or off/);
 });
 

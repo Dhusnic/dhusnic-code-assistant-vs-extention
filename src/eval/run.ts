@@ -6,7 +6,7 @@
  *                   [--agent infraon|cline|both] [--cline <path>] [--cline-thinking <level>] [--native-sampling]
  *                   [--diagnose-first auto|off]   (the diagnose-first lock, diagnosis.ts; default off)
  *                   [--self-review off|high|always]   (infraonAssistant.selfReview, selfReview.ts; default always, as in the extension)
- *                   [--requirements on|off]   (infraonAssistant.requirementChecklist, requirements.ts; default on, as in the extension)
+ *                   [--requirements on|off]   (infraonAssistant.requirementChecklist, requirements.ts; default off, as in the extension)
  *
  * Environment (never prompted for):
  *   INFRAON_EVAL_BASE_URL          the gateway, e.g. https://llm.internal/v1
@@ -50,7 +50,7 @@ interface Args {
 export const DEFAULT_HISTORY = '<default>';
 
 export function parseArgs(argv: string[]): Args | string {
-  const a: Args = { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false, selfReview: SELF_REVIEW_DEFAULT, requirements: true };
+  const a: Args = { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false, selfReview: SELF_REVIEW_DEFAULT, requirements: false };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const val = () => { const v = argv[++i]; if (v === undefined) { throw new Error(`${k} needs a value`); } return v; };

@@ -18,8 +18,11 @@
  *     a checklist; then run the checks that have not passed since the last change. The gate never blocks for good:
  *     after its reminders the turn ends and summary() says which items were not proven.
  *
- * Applies only to a main agent's turn that changed code (not documentation) outside plan mode; agent.ts decides that
- * and wires the tool. Pure logic: no file system, no network, no vscode.
+ * Applies only to a main agent's turn that changed code (not documentation) outside plan mode, and only when
+ * infraonAssistant.requirementChecklist is on; agent.ts decides that and wires the tool. Off by default: on the 20
+ * weakest eval tasks it raised the pass rate from 70.0% to 76.7% (within run-to-run noise) at about 2.7x the tokens
+ * and 1.6x the time, so it waits for a cheaper version that clearly beats the noise (docs/plans, section 4a).
+ * Pure logic: no file system, no network, no vscode.
  */
 import type { ToolSpec } from './llm';
 import { fnSpec } from './tool';
