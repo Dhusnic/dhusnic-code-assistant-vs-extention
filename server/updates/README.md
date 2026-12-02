@@ -28,11 +28,11 @@ Checking the route: `curl -k https://172.16.48.75:30400/infraon-assistant/update
 
 ## Installer downloads (first installs)
 
-Copy `InfraonCodeAssistant-Installer-<version>.zip`, `InfraonCodeAssistant-Mac-Installer-<version>.zip` and `InfraonCodeAssistant-Linux-Installer-<version>.zip` from the repo root to `/srv/infraon-assistant/downloads/`. Every zip name ends with the release version, so links in older Teams posts keep working. The Teams message links to (for 0.35.0):
+Copy `InfraonCodeAssistant-Installer-<version>.zip`, `InfraonCodeAssistant-Mac-Installer-<version>.zip` and `InfraonCodeAssistant-Linux-Installer-<version>.zip` from the repo root to `/srv/infraon-assistant/downloads/`. Every zip name ends with the release version, so links in older Teams posts keep working. The Teams message links to (for 0.37.0):
 
-- https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Installer-0.35.0.zip
-- https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Mac-Installer-0.35.0.zip
-- https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Linux-Installer-0.35.0.zip
+- https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Installer-0.37.0.zip
+- https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Mac-Installer-0.37.0.zip
+- https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Linux-Installer-0.37.0.zip
 
 ## Signing key
 

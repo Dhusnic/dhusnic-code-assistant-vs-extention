@@ -1,8 +1,9 @@
 Hi team 👋
 
-Infraon Code Assistant 0.35.0 is out: more accurate changes, and self-review on by default ✅🔎
+Infraon Code Assistant 0.37.0 is out: shell commands you can copy, re-run and read in full 💻, plus updates in the sidebar 🔄
 
 🆕 What's new
+• Fewer tokens in long chats: old file reads and edit arguments are trimmed from what is resent (about 5% less input in a replay of real chats, no accuracy loss measured); an optional setting clears old tool results for about 21%
 • Checks every requirement: before finishing, the agent lists each rule, edge case and "always/never/keep" condition in your request and proves it with a test or a short script, not just the existing tests
 • Self-review on by default: the model reviews the change against your request in a fresh conversation and the agent fixes what it finds. In our 40-task eval accuracy went from 80.0% to 83.3% (level with Cline in the same run, on the same model)
 • Self-review switch in the sidebar (LLM section): hover the (i) icon for the trade-off (about 45% more time and tokens per task) and turn it off if you prefer speed
@@ -24,9 +25,9 @@ Infraon Code Assistant 0.35.0 is out: more accurate changes, and self-review on 
 • Already on 0.26.0 or later? You don't need the installer: the update installs by itself, just click "Reload Now" when asked (or Ctrl+Shift+P → "Infraon Assistant: Check for Updates")
 
 ⬇️ Download (office network / VPN only)
-• Windows: https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Installer-0.35.0.zip
-• Mac: https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Mac-Installer-0.35.0.zip
-• Linux (any distro): https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Linux-Installer-0.35.0.zip
+• Windows: https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Installer-0.37.0.zip
+• Mac: https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Mac-Installer-0.37.0.zip
+• Linux (any distro): https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Linux-Installer-0.37.0.zip
 If your browser says "Your connection is not private", that's expected: our server uses an internal certificate. Click Advanced → Proceed to 172.16.48.75.
 
 🪟 Windows: install or update (1 minute)
