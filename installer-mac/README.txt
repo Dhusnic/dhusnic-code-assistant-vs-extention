@@ -1,4 +1,4 @@
-INFRAON CODE ASSISTANT 0.35.0 - INSTALL OR UPDATE (macOS)
+INFRAON CODE ASSISTANT 0.37.0 - INSTALL OR UPDATE (macOS)
 
 First install
 1. Double-click the zip to extract it.
@@ -27,7 +27,8 @@ What the installer does
 - First install only: checks your key against the Infraon LLM gateway, then stores it in VS Code's
   encrypted storage.
 
-New in 0.37.0: shell commands you can copy, re-run and read in full
+New in 0.37.0: fewer tokens in long chats (about 5% less input by default; the optional
+clearOldToolResults setting saves about 21%), and shell commands you can copy, re-run and read in full
 - Commands the agent runs now show as a box with the command (IN) and a preview of its output (OUT).
 - Hover the box to copy the command, or to run it again yourself in a VS Code terminal (local
   commands only; commands on remote servers can be copied).

@@ -1,8 +1,8 @@
-INFRAON CODE ASSISTANT 0.35.0 - INSTALL OR UPDATE (Linux: Ubuntu, Debian, Mint, Fedora, RHEL,
+INFRAON CODE ASSISTANT 0.37.0 - INSTALL OR UPDATE (Linux: Ubuntu, Debian, Mint, Fedora, RHEL,
 Rocky, Alma, CentOS, openSUSE, Arch, Manjaro and others)
 
 First install
-1. Extract the zip (right-click -> Extract Here, or: unzip InfraonCodeAssistant-Linux-Installer-0.35.0.zip -d infraon).
+1. Extract the zip (right-click -> Extract Here, or: unzip InfraonCodeAssistant-Linux-Installer-0.37.0.zip -d infraon).
 2. Open a terminal in the extracted folder (right-click -> Open in Terminal) and run:
        bash install.sh
    (Or double-click  Install-InfraonAssistant.sh  if your file manager offers "Run as a Program".)
@@ -31,7 +31,8 @@ What the installer does
   encrypted storage. This needs a desktop keyring (GNOME Keyring or KWallet), which standard
   desktops already have.
 
-New in 0.35.0: shell commands you can copy, re-run and read in full
+New in 0.37.0: fewer tokens in long chats (about 5% less input by default; the optional
+clearOldToolResults setting saves about 21%), and shell commands you can copy, re-run and read in full
 - Commands the agent runs now show as a box with the command (IN) and a preview of its output (OUT).
 - Hover the box to copy the command, or to run it again yourself in a VS Code terminal (local
   commands only; commands on remote servers can be copied).
