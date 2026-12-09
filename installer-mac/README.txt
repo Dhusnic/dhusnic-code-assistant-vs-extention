@@ -1,4 +1,4 @@
-INFRAON CODE ASSISTANT 0.37.0 - INSTALL OR UPDATE (macOS)
+INFRAON CODE ASSISTANT 0.37.1 - INSTALL OR UPDATE (macOS)
 
 First install
 1. Double-click the zip to extract it.
@@ -26,6 +26,9 @@ What the installer does
 - Installs or updates the Infraon Code Assistant extension.
 - First install only: checks your key against the Infraon LLM gateway, then stores it in VS Code's
   encrypted storage.
+
+New in 0.37.1: every request is about 4k characters smaller (the system prompt and tool list leave out
+parts the request cannot use), so chats use fewer tokens. No settings change.
 
 New in 0.37.0: fewer tokens in long chats (about 5% less input by default; the optional
 clearOldToolResults setting saves about 21%), and shell commands you can copy, re-run and read in full

@@ -12,11 +12,19 @@
  * keeps them. Loading changes the tool list once, which costs one cold pass of the server's prefix cache; that is far
  * less than sending the group on every request. Pure: no vscode, unit-tested in plain Node.
  *
- * Only the browser tools are deferred, a choice checked against the real gateway model (qwen3-coder-next, 3 tries per
- * request kind): the model loads a deferred group only when no loaded tool can stand in for it. Browser requests
+ * The browser tools were the first group, a choice checked against the real gateway model (qwen3-coder-next, 3 tries
+ * per request kind): the model loads a deferred group only when no loaded tool can stand in for it. Browser requests
  * loaded the group and then opened the page every time. With api_test deferred, API-test requests went to curl through
  * run_command; with the research tools deferred, package and paper questions went to web_search. Every other testing
  * and web tool is therefore always sent: deferring a tool that has a stand-in changes what the agent does.
+ *
+ * Two more groups exist to cut the fixed size of every request (eval, 9 Dec 2026: the system prompt and tool list were
+ * 65% of all input tokens). "files" holds create_dir, copy_path and file_info: used in under 4% of coding runs, and a
+ * stand-in doing the same job is harmless (write_file creates folders, read_file and list_dir show files). The
+ * system prompt still names them, and a call by name runs them. "delegation" holds the sub-agent tools (agent,
+ * send_message), never used in 120 eval runs but 2,000+ characters plus the fan-out section of the system prompt.
+ * They are not Tool objects but specs the agent builds itself, so Agent.specsFor adds the group to the load_tools
+ * listing (DELEGATION_GROUP) and sends the fan-out section only once the group is loaded.
  */
 import { ChatMessage, ToolSpec } from './llm';
 import { Tool, fnSpec } from './tool';
@@ -26,11 +34,18 @@ export const LOAD_TOOLS = 'load_tools';
 /** One-line descriptions of the deferred groups, shown in the load_tools description. */
 export const GROUP_INFO: Record<string, string> = {
   browser: 'needed for any check of a web page or UI at a URL (forms, validation messages, layout, console errors, network calls): open pages, click and type, read the page, network traffic, failure simulation, screenshots, accessibility/performance audits',
+  files: 'create an empty folder, copy a file or folder, file size and dates',
+  delegation: 'sub-agents: when the user gives several independent tasks in one message, load this and run one sub-agent per task in parallel; also to hand a broad investigation to a sub-agent',
 };
+
+/** The sub-agent tools' group; Agent.specsFor offers it (they are specs, not Tool objects). */
+export const DELEGATION_GROUP = 'delegation';
+const FILE_GROUP_TOOLS = new Set(['create_dir', 'copy_path', 'file_info']);
 
 /** The group a tool is deferred in, or undefined when it is always sent (see the design comment). */
 export function groupFor(name: string): string | undefined {
-  return name.startsWith('browser_') ? 'browser' : undefined;
+  if (name.startsWith('browser_')) { return 'browser'; }
+  return FILE_GROUP_TOOLS.has(name) ? 'files' : undefined;
 }
 
 /** Tags the deferred tools with their group (new objects; the others are returned as they are). */

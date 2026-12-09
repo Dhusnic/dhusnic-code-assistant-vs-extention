@@ -16,8 +16,8 @@
  *   snippet.ts         run_snippet, and the once-per-turn reminder to try changed source code with it before finishing
  *   shellTraps.ts      notes on PowerShell 5.1 traps in run_command output, and the once-per-turn probe-loop note
  *   requestChecklist.ts  the request as a numbered checklist for the end-of-turn reminder; confirming a question's answer
- *   toolGroups.ts      the browser testing tools, whose specs are sent only once the model loads them with
- *                      load_tools, so they do not cost tokens on every request
+ *   toolGroups.ts      rarely used tools (browser, rare file tools, sub-agents), whose specs are sent only once the
+ *                      model loads them with load_tools, so they do not cost tokens on every request
  *   requirements.ts    before a turn that changed code ends: the request's rules, quoted, each proven by a command that
  *                      passed after the last change (record_requirements); reminds once for the list, once for the runs
  */
@@ -48,7 +48,7 @@ import { MANY_PROBES, PROBE_LOOP_NOTE } from './shellTraps';
 import { CHECKLIST_MESSAGE, CONFIRM_ANSWER_MESSAGE, checklistText, looksLikeQuestion, requirementList } from './requestChecklist';
 
 const SNIPPET_TOOL = 'run_snippet';
-import { LOAD_TOOLS, deferredGroups, groupsUsedIn, loadToolsSpec, parseLoadArgs } from './toolGroups';
+import { DELEGATION_GROUP, LOAD_TOOLS, deferredGroups, groupsUsedIn, loadToolsSpec, parseLoadArgs } from './toolGroups';
 import {
   AGENT_TOOL, DELEGATION_TOOLS, PLAN_SPEC, PLAN_TOOL, QUESTION_SPEC, QUESTION_TOOL, SEND_SPEC, SEND_TOOL, TODO_SPEC, TODO_TOOL,
   agentToolSpec, buildSystemPrompt, queuedMessageText,
@@ -348,6 +348,7 @@ export class Agent {
     this.cancel();
     this.history = [...state.history];
     this.loadedGroups = groupsUsedIn(this.history, this.deps.tools());
+    if (this.history.some((m) => m.tool_calls?.some((tc) => tc.function.name === AGENT_TOOL || tc.function.name === SEND_TOOL))) { this.loadedGroups.add(DELEGATION_GROUP); }
     this.turnStarts = [...state.turnStarts];
     // Files may have changed while the session was closed: everything must be read again before it is edited.
     this.reads.clear();
@@ -372,15 +373,19 @@ export class Agent {
 
   /** Whether rarely used tool groups are deferred until loaded (on unless the host turns it off). */
   private get deferring(): boolean { return this.deps.deferTools?.() ?? true; }
+  /** Whether the sub-agent tools (and the system prompt's fan-out section) are sent: loaded, or nothing is deferred. */
+  private get delegationLoaded(): boolean { return !this.deferring || this.loadedGroups.has(DELEGATION_GROUP); }
 
   protected specsFor(mode: Mode): ToolSpec[] {
     const all = this.deps.tools().filter((t) => isAllowed(mode, t.kind));
     const deferred = this.deferring ? deferredGroups(all, this.loadedGroups) : new Map<string, string[]>();
     const specs = all.filter((t) => !t.group || !deferred.has(t.group)).map((t) => t.spec);
+    // The sub-agent tools are a deferred group too, but specs rather than Tool objects (toolGroups.ts).
+    const delegate = !this.deps.subagent && this.delegationLoaded;
+    if (!this.deps.subagent && !delegate) { deferred.set(DELEGATION_GROUP, [AGENT_TOOL, ...(this.deps.sendToAgent ? [SEND_TOOL] : [])]); }
     if (deferred.size) { specs.push(loadToolsSpec(deferred)); }
     const delegation = this.deps.subagent ? [] : [
-      agentToolSpec(this.deps.agentTypes?.() ?? BUILTIN_AGENT_TYPES.filter((t) => t.readOnly)),
-      ...(this.deps.sendToAgent ? [SEND_SPEC] : []),
+      ...(delegate ? [agentToolSpec(this.deps.agentTypes?.() ?? BUILTIN_AGENT_TYPES.filter((t) => t.readOnly)), ...(this.deps.sendToAgent ? [SEND_SPEC] : [])] : []),
       QUESTION_SPEC,
     ];
     const skill = this.deps.skills ? skillToolSpec(this.deps.skills()) : undefined;
@@ -479,7 +484,8 @@ export class Agent {
         const canLoadSkills = specs.some((sp) => sp.function.name === SKILL_TOOL);
         const system: ChatMessage = {
           role: 'system',
-          content: buildSystemPrompt(run.mode, run.effort, this.deps.root, memory, undefined, !!this.deps.subagent, this.deps.extraSystem ?? '', checksSection, roots, planFirstOn(), canLoadSkills),
+          content: buildSystemPrompt(run.mode, run.effort, this.deps.root, memory, undefined, !!this.deps.subagent, this.deps.extraSystem ?? '', checksSection, roots, planFirstOn(), canLoadSkills,
+            specs.map((sp) => sp.function.name)),
         };
         // Measured before compacting, so the threshold counts this request's system prompt and tools too.
         this.lastContext = measureContext(system.content ?? '', memory, specs);
@@ -1205,12 +1211,13 @@ export class Agent {
   private execLoadTools(id: string, rawArgs: string, ui: AgentUi): string {
     const tools = this.deps.tools();
     const available = new Set(tools.filter((t) => t.group).map((t) => t.group as string));
+    if (!this.deps.subagent) { available.add(DELEGATION_GROUP); }
     const v = parseLoadArgs(rawArgs, available);
     ui.toolStart(id, LOAD_TOOLS, 'meta', rawArgs, `Loaded tools: ${v.groups?.join(', ') ?? '?'}`);
     const finish = (ok: boolean, text: string): string => { ui.toolEnd(id, ok, text); return text; };
     if (!v.groups) { return finish(false, `ERROR: ${v.error}.`); }
     for (const g of v.groups) { this.loadedGroups.add(g); }
-    const lines = v.groups.map((g) => `${g}: ${tools.filter((t) => t.group === g).map((t) => t.spec.function.name).join(', ')}`);
+    const lines = v.groups.map((g) => `${g}: ${g === DELEGATION_GROUP ? [AGENT_TOOL, ...(this.deps.sendToAgent ? [SEND_TOOL] : [])].join(', ') : tools.filter((t) => t.group === g).map((t) => t.spec.function.name).join(', ')}`);
     return finish(true, `Loaded. These tools are available from your next step on:\n${lines.join('\n')}`);
   }
 
@@ -1299,6 +1306,8 @@ export class Agent {
     // Every call follows the mode the user has selected now, not the one the turn started with (sub-agents inherit it).
     this.syncMode(opts);
     if (name === PLAN_TOOL) { return this.execPlan(id, rawArgs, opts, ui, signal); }
+    // Called by name without load_tools, the sub-agent tools still run, and are sent from now on.
+    if (name === AGENT_TOOL || name === SEND_TOOL) { this.loadedGroups.add(DELEGATION_GROUP); }
     if (name === AGENT_TOOL) { return this.execTask(id, rawArgs, opts, ui, signal); }
     if (name === SEND_TOOL) { return this.execSend(id, rawArgs, ui); }
     if (name === QUESTION_TOOL) { return this.execQuestion(id, rawArgs, ui, signal); }

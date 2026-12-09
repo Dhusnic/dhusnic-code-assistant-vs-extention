@@ -16,6 +16,12 @@
  * every run log ends with the run's LLM calls and tokens, and the reports list each failure, the notes of tasks that
  * failed (task.json "note") and, with repeats, each repeat's pass rate so a change can be judged against the noise.
  * onRun is called after every run, so the caller can save results as they come (an aborted suite keeps its numbers).
+ *
+ * Self-review effect (gradeBeforeReview): the agent's LLM calls all pass through runOne's counting wrapper, and the
+ * self-review is the one call whose system prompt is REVIEW_SYSTEM. When that call arrives, the code on disk is the
+ * code before the review, so the wrapper grades a copy of the repository right then, before forwarding the call.
+ * The run's final grade is the code after the review. reviewLines counts the runs the review fixed, broke or left
+ * alone. Grading time is left out of durationMs, so the option does not change the time figures.
  */
 import * as fs from 'fs';
 import * as os from 'os';
@@ -28,7 +34,7 @@ import { matchesGlob } from '../core/glob';
 import { LlmConfig, LlmFn } from '../core/llm';
 import { Effort } from '../core/policy';
 import { DiagnoseFirstSetting } from '../core/diagnosis';
-import { SELF_REVIEW_DEFAULT, SelfReviewSetting } from '../core/selfReview';
+import { REVIEW_SYSTEM, SELF_REVIEW_DEFAULT, SelfReviewSetting } from '../core/selfReview';
 import { detectVerifyCommands } from '../core/verify';
 import { DEFAULT_TASK_TIMEOUT_S, EvalTask, solutionDir } from './tasks';
 import { CheckFailure, describeFailure, firstFailure, formatSpread, repeatSpread } from './failures';
@@ -58,6 +64,8 @@ export interface EvalOptions {
   diagnoseFirst?: DiagnoseFirstSetting;
   /** infraonAssistant.selfReview for this extension's agent (default: always, the extension's default). */
   selfReview?: SelfReviewSetting;
+  /** Grade the code just before the self-review too, to measure what the review changes (see the design comment). */
+  gradeBeforeReview?: boolean;
   /** infraonAssistant.requirementChecklist for this extension's agent (default: off, the extension's default). */
   requirements?: boolean;
   /** infraonAssistant.clearOldToolResults for this extension's agent (default: off, as for users). */
@@ -100,6 +108,8 @@ export interface RunResult {
   workDir?: string;
   agentError?: string;
   timedOut: boolean;
+  /** With gradeBeforeReview, for a run whose self-review ran: the grade before it and whether it reported issues. */
+  review?: { passedBefore: boolean; foundIssues: boolean };
 }
 
 export interface EvalSummary {
@@ -215,7 +225,19 @@ async function runOne(task: EvalTask, run: number, kind: AgentKind, opts: EvalOp
   const note = (l: string) => log.push(`[${new Date().toISOString().slice(11, 19)}] ${l}`);
 
   let llmCalls = 0, promptTokens = 0, completionTokens = 0, cachedTokens = 0;
+  let review: RunResult['review'];
+  let gradingMs = 0;
   const counted: LlmFn = async (cfg, messages, tools, onToken, signal, onToolProgress, onEvent) => {
+    if (opts.gradeBeforeReview && !review && messages[0]?.role === 'system' && messages[0].content === REVIEW_SYSTEM) {
+      const t0 = Date.now();
+      const copy = path.join(base, 'before-review');
+      fs.cpSync(work, copy, { recursive: true });
+      const g = await gradeRepo(task, copy);
+      review = { passedBefore: g.passed, foundIssues: false };
+      note(`before self-review: the check ${g.passed ? 'passes' : 'fails'}`);
+      try { fs.rmSync(copy, { recursive: true, force: true }); } catch { /* best effort */ }
+      gradingMs += Date.now() - t0;
+    }
     llmCalls++;
     const r = await deps.llm(cfg, messages, tools, onToken, signal, onToolProgress, onEvent);
     promptTokens += r.usage?.prompt ?? 0;
@@ -229,7 +251,7 @@ async function runOne(task: EvalTask, run: number, kind: AgentKind, opts: EvalOp
     token: () => undefined,
     toolStart: (_id, name, _kind, _args, detail) => { toolCalls[name] = (toolCalls[name] ?? 0) + 1; note(`tool ${name}: ${detail}`); },
     toolEnd: (_id, ok, result) => note(`  -> ${ok ? 'ok' : 'FAILED'}: ${result.slice(0, 600).replace(/\n/g, '\n     ')}`),
-    info: (t) => note(`info: ${t}`),
+    info: (t) => { if (review && t.startsWith('Self-review found issues')) { review.foundIssues = true; } note(`info: ${t}`); },
     approve: async () => true,
   };
   opts.meter?.reset();
@@ -278,7 +300,7 @@ async function runOne(task: EvalTask, run: number, kind: AgentKind, opts: EvalOp
       note(`agent error: ${agentError}`);
     } finally { clearTimeout(timer); }
   }
-  const durationMs = Date.now() - started;
+  const durationMs = Date.now() - started - gradingMs;
   let llmMs = 0, avgFirstByteMs = 0, failedLlmCalls = 0;
   if (opts.meter) {
     const m = opts.meter.totals();
@@ -303,6 +325,7 @@ async function runOne(task: EvalTask, run: number, kind: AgentKind, opts: EvalOp
     agent: kind, task: task.name, run, passed, reason, durationMs, llmCalls, promptTokens, completionTokens, cachedTokens, llmMs, avgFirstByteMs, failedLlmCalls,
     toolCalls, filesChanged,
     checkOutput: grade.output.slice(-4000), ...(failure ? { failure } : {}), logFile, ...(opts.keep ? { workDir: work } : {}), ...(agentError ? { agentError } : {}), timedOut,
+    ...(review ? { review } : {}),
   };
 }
 
@@ -392,7 +415,7 @@ export function formatComparison(rep: EvalReport): string {
     `Model ${rep.model}, ${rep.repeat} run(s) per task per agent, ${sampling}.`,
     ...spreads.map(([a, s]) => `Pass rate per repeat, ${a}: ${s}`),
     differ.length ? `Tasks where results differ: ${differ.join(', ')}` : 'Every task had the same pass count for all agents.',
-    ...failureLines(rep)].join('\n');
+    ...reviewLines(rep), ...failureLines(rep)].join('\n');
 }
 
 /** Plain-text table of a report. */
@@ -412,7 +435,26 @@ export function formatReport(rep: EvalReport): string {
   return [line(rows[0]), widths.map((w) => '-'.repeat(w)).join('  '), ...rows.slice(1).map(line), '',
     `Overall: ${s.passed}/${s.runs} runs passed (${(s.passRate * 100).toFixed(0)}%) — model ${rep.model}, effort ${rep.effort}`,
     ...(s.tokens ? [`Tokens: ${s.tokens.prompt} prompt (${s.tokens.cached} cached) / ${s.tokens.completion} completion`] : []),
-    ...(spread ? [`Pass rate per repeat: ${spread}`] : []), ...failureLines(rep)].join('\n');
+    ...(spread ? [`Pass rate per repeat: ${spread}`] : []), ...reviewLines(rep), ...failureLines(rep)].join('\n');
+}
+
+/**
+ * The "Self-review effect" section (runs graded before the review): how many the review fixed (failed before, passed
+ * after), broke (passed before, failed after) or left as they were, split by whether it reported issues.
+ */
+export function reviewLines(rep: EvalReport): string[] {
+  const rs = rep.runs.filter((r) => r.review);
+  if (!rs.length) { return []; }
+  const count = (issues: boolean) => {
+    const g = rs.filter((r) => r.review!.foundIssues === issues);
+    const n = (before: boolean, after: boolean) => g.filter((r) => r.review!.passedBefore === before && r.passed === after).length;
+    return `${g.length} runs: fixed ${n(false, true)}, broke ${n(true, false)}, still passing ${n(true, true)}, still failing ${n(false, false)}`;
+  };
+  const broke = rs.filter((r) => r.review!.passedBefore && !r.passed).map((r) => `${r.task} run ${r.run}`);
+  const fixed = rs.filter((r) => !r.review!.passedBefore && r.passed).map((r) => `${r.task} run ${r.run}`);
+  return ['', `Self-review effect (graded before and after the review, ${rs.length} of ${rep.runs.filter((r) => r.agent === 'infraon').length} runs reviewed):`,
+    `  reported issues: ${count(true)}`, `  no issues:       ${count(false)}`,
+    ...(fixed.length ? [`  fixed: ${fixed.join(', ')}`] : []), ...(broke.length ? [`  broke: ${broke.join(', ')}`] : [])];
 }
 
 /** The "Failures" section: one line per failed run with its reason and first failing test, then the failed tasks' notes. */
