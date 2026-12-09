@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import { Agent } from '../core/agent';
-import { LlmFn, StreamResult, parseUsage } from '../core/llm';
+import { LlmFn, StreamResult, ToolSpec, parseUsage } from '../core/llm';
 import { Tool, fnSpec } from '../core/tool';
-import { LOAD_TOOLS, deferRare, deferredGroups, groupFor, groupsUsedIn, inGroup, loadToolsSpec, parseLoadArgs } from '../core/toolGroups';
+import { DELEGATION_GROUP, LOAD_TOOLS, deferRare, deferredGroups, groupFor, groupsUsedIn, inGroup, loadToolsSpec, parseLoadArgs } from '../core/toolGroups';
 import { UsageTracker } from '../core/usage';
 import { call, recordingUi, text, tmpDir } from './helpers';
 
@@ -93,10 +93,34 @@ test('agent: a deferred group is not sent until load_tools loads it, and stays l
   assert.ok(llm.toolNames[0].includes(LOAD_TOOLS));
   assert.ok(llm.toolNames[0].includes('read_file'));
   assert.ok(llm.toolNames[1].includes('browser_open'), 'loaded from the next request on');
-  assert.ok(!llm.toolNames[1].includes(LOAD_TOOLS), 'nothing left to load');
+  assert.ok(llm.toolNames[1].includes(LOAD_TOOLS), 'still offered: the delegation group is left to load');
   assert.deepEqual(ran, ['browser_open']);
   await agent.send('more', OPTS, recordingUi());
   assert.ok(llm.toolNames[llm.toolNames.length - 1].includes('browser_open'));
+});
+
+test('agent: the sub-agent tools and the fan-out section wait for the delegation group', async () => {
+  const seen: { tools: ToolSpec[]; system: string }[] = [];
+  const script = [call(LOAD_TOOLS, { groups: [DELEGATION_GROUP] }), text('done')];
+  let i = 0;
+  const fn: LlmFn = async (_cfg, messages, tools) => { seen.push({ tools: tools ?? [], system: messages[0].content ?? '' }); return script[Math.min(i++, script.length - 1)]; };
+  await agentWith(await tmpDir(), fn, [tool('read_file')]).send('two tasks', OPTS, recordingUi());
+  const names = (n: number) => seen[n].tools.map((t) => t.function.name);
+  assert.ok(!names(0).includes('agent'), 'not sent before it is loaded');
+  assert.match(seen[0].tools.find((t) => t.function.name === LOAD_TOOLS)!.function.description, /delegation: .*several independent tasks/);
+  assert.doesNotMatch(seen[0].system, /one sub-agent per task/);
+  assert.doesNotMatch(seen[0].system, /# The internet/, 'no web tool offered, no internet section');
+  assert.ok(names(1).includes('agent'));
+  assert.match(seen[1].system, /one sub-agent per task/);
+  assert.ok(names(1).includes('ask_user_question'), 'questions are never deferred');
+});
+
+test('rare file tools are deferred in the files group', () => {
+  assert.equal(groupFor('create_dir'), 'files');
+  assert.equal(groupFor('copy_path'), 'files');
+  assert.equal(groupFor('file_info'), 'files');
+  assert.equal(groupFor('move_path'), undefined);
+  assert.equal(groupFor('delete_path'), undefined);
 });
 
 test('agent: a deferred tool called by name still runs and loads its group', async () => {

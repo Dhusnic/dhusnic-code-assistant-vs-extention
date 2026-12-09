@@ -12,7 +12,7 @@ import { AddressInfo } from 'net';
 import { clineArgs, clineEnv, clineLauncher, setupClineHome, summarizeClineEvents } from '../eval/cline';
 import { rewriteChatBody, startMeter, usageFromSse } from '../eval/meter';
 import { parseArgs } from '../eval/run';
-import { EvalReport, formatReport, RunResult } from '../eval/runner';
+import { EvalReport, formatReport, reviewLines, RunResult } from '../eval/runner';
 import { tmpDir } from './helpers';
 
 interface Seen { url: string; auth: string; body: any }
@@ -202,4 +202,33 @@ test('comparison report: per task and per agent, naming the tasks where the agen
   assert.match(out, /cline\s+50\.0%\s+1\/2\s+30\.0 s/);
   assert.match(out, /same sampling for all agents: temperature=0\.7/);
   assert.match(out, /Tasks where results differ: b/);
+});
+
+test('self-review effect: counts the runs the review fixed and broke, and the flag that turns grading on', () => {
+  assert.equal((parseArgs([]) as any).gradeBeforeReview, false);
+  assert.equal((parseArgs(['--grade-before-review']) as any).gradeBeforeReview, true);
+  const run = (task: string, passed: boolean, review?: RunResult['review']): RunResult => ({
+    agent: 'infraon', task, run: 1, passed, reason: passed ? 'passed' : 'check failed', durationMs: 1, llmCalls: 1, promptTokens: 1, completionTokens: 1,
+    cachedTokens: 0, llmMs: 0, avgFirstByteMs: 0, failedLlmCalls: 0, toolCalls: {}, filesChanged: [], checkOutput: '', logFile: '', timedOut: false,
+    ...(review ? { review } : {}),
+  });
+  const runs = [
+    run('fixed', true, { passedBefore: false, foundIssues: true }),
+    run('broke', false, { passedBefore: true, foundIssues: true }),
+    run('kept', true, { passedBefore: true, foundIssues: true }),
+    run('clean', true, { passedBefore: true, foundIssues: false }),
+    run('unreviewed', true),
+  ];
+  const rep: EvalReport = {
+    startedAt: '', model: 'qwen', effort: 'medium', repeat: 1, runs,
+    summary: { tasks: 5, runs: 5, passed: 4, passRate: 0.8, perTask: Object.fromEntries(runs.map((r) => [r.task, { passed: r.passed ? 1 : 0, runs: 1 }])) },
+  };
+  const lines = reviewLines(rep).join('\n');
+  assert.match(lines, /4 of 5 runs reviewed/);
+  assert.match(lines, /reported issues: 3 runs: fixed 1, broke 1, still passing 1, still failing 0/);
+  assert.match(lines, /no issues:\s+1 runs: fixed 0, broke 0, still passing 1, still failing 0/);
+  assert.match(lines, /fixed: fixed run 1/);
+  assert.match(lines, /broke: broke run 1/);
+  assert.match(formatReport(rep), /Self-review effect/);
+  assert.deepEqual(reviewLines({ ...rep, runs: [run('unreviewed', true)] }), []);
 });
