@@ -38,6 +38,7 @@ import { LoopGuard, withNudge } from './loopGuard';
 import { EDIT_STAT_TOOLS } from './editStats';
 import { AgentDeps, AgentUi, ApprovalRequest, QueuedInput, RunOptions, ToolRequest } from './agentContracts';
 import { selfReview, shouldSelfReview } from './selfReview';
+import { AutoRouter, isAutoModel } from './autoModel';
 import { REQUIREMENTS_SPEC, REQUIREMENTS_TOOL, RequirementsState, acceptedMessage, validateRequirements } from './requirements';
 import { PlanFirstGate, planFirstActive, planFirstMessage } from './planFirst';
 import { DIAGNOSE_FIRST_REMINDER, DIAGNOSIS_SPEC, DIAGNOSIS_TOOL, DiagnosisState, MAX_HOLDS, SNIPPET_ID, evaluateDiagnosis, holdMessage, isReproductionPath, looksLikeBugReport, reproCheck, rerunHint, verdictMessage } from './diagnosis';
@@ -399,6 +400,21 @@ export class Agent {
 
   /** `display` is the text shown in the UI when `userText` was expanded (e.g. @file attachments). */
   async send(userText: string, opts: RunOptions, ui: AgentUi, display?: string): Promise<void> {
+    this.autoTurn = undefined;
+    const t0 = Date.now();
+    let threw = false;
+    try { await this.sendTurn(userText, opts, ui, display); }
+    catch (e) { threw = true; throw e; }
+    finally {
+      // Auto: the model that ended the turn learns how it went (modelProfiles.ts). A cancel says nothing about the model.
+      const a = this.autoTurn as AutoRouter | undefined;
+      if (a && !this.abort?.signal.aborted) { this.deps.autoOutcome?.(a.model, !a.bad && !threw, Date.now() - t0); }
+    }
+  }
+
+  private autoTurn?: AutoRouter;
+
+  private async sendTurn(userText: string, opts: RunOptions, ui: AgentUi, display?: string): Promise<void> {
     this.turnStarts.push(this.history.length);
     const turn = this.turnStarts.length - 1;
     // The active file goes with the message, not into the system prompt: a system prompt that changes whenever the
@@ -424,7 +440,23 @@ export class Agent {
     this.reqs = !this.deps.subagent && this.deps.requirements?.() ? new RequirementsState() : undefined;
     this.abort = new AbortController();
     const { signal } = this.abort;
+    // Auto model: size up this request and use the model that fits it (autoModel.ts). It can move up a tier mid-turn.
+    if (isAutoModel(opts.model) && this.deps.autoModel?.().available.length) {
+      const auto = new AutoRouter({ text: userText, effort: opts.effort, mode: opts.mode, subagent: !!this.deps.subagent }, () => this.deps.autoModel!());
+      const pick = auto.start();
+      opts.model = pick.model;
+      this.autoTurn = auto;
+      if (!this.deps.subagent) { ui.info(`Auto: using ${pick.model} (${pick.tier}), because this is ${pick.reason}.`); }
+    }
     const run: RunOptions = { ...opts };
+    /** Auto only: moves the turn to another model and says so. False when there is nowhere to go. */
+    const autoMove = (pick: ReturnType<AutoRouter['escalate']>, why: string): boolean => {
+      if (!pick) { return false; }
+      this.deps.autoOutcome?.(opts.model, false, 0);
+      opts.model = run.model = pick.model;
+      ui.info(`Auto: switching to ${pick.model} (${pick.tier}), because ${why}.`);
+      return true;
+    };
     const ep = { ...effortParams(run.effort) };
     const limits = this.deps.limits?.() ?? {};
     if (limits.maxIterations && limits.maxIterations > 0) { ep.maxIterations = Math.floor(limits.maxIterations); }
@@ -505,6 +537,12 @@ export class Agent {
             });
           } finally { ui.modelCall?.('done'); }
         } catch (e) {
+          // Auto: a model that errors out is skipped for a while and the next best takes over.
+          if (this.autoTurn && !signal.aborted && (e as Error)?.message !== 'Cancelled' && !isContextLengthError(e)) {
+            const failed = opts.model;
+            const pick = this.autoTurn.failover(failed);
+            if (pick) { this.deps.autoFailed?.(failed); autoMove(pick, `${failed} failed (${String((e as Error)?.message ?? e).slice(0, 120)})`); continue; }
+          }
           // Too long for the model: learn its real limit from the error, shorten the conversation and try again.
           if (!isContextLengthError(e) || overflows >= MAX_OVERFLOW_RETRIES) { throw e; }
           overflows++;
@@ -583,10 +621,12 @@ export class Agent {
             if (failed) {
               if (checkRounds < maxCheckRounds && !stuck) {
                 checkRounds++;
+                if (checkRounds >= 2 && this.autoTurn) { autoMove(this.autoTurn.escalate(), `the checks failed ${checkRounds} times in a row`); }
                 this.history.push({ role: 'user', content: checkFailureMessage(digest, checkRounds, maxCheckRounds), display: `Checks failed: ${failed.name}` });
                 continue;
               }
               checksUnresolved = true;
+              if (this.autoTurn) { this.autoTurn.bad = true; }
               ui.info(stuck
                 ? `Project checks are still failing (${failed.name}: ${failed.command}) with the same errors after the last fix attempt, so no more automatic retries. Review the output above.`
                 : `Project checks are still failing (${failed.name}: ${failed.command}) after ${maxCheckRounds} fix attempts. Review the output above.`);
@@ -627,7 +667,9 @@ export class Agent {
           // Once per turn that changed files: a fresh-context review of the diff; issues go back to the model (selfReview.ts).
           if (!reviewed && !checksUnresolved && shouldSelfReview(this.deps.selfReview?.(), run.effort, run.mode, !!this.deps.subagent, this.track.abs.size)) {
             reviewed = true;
-            const issues = await selfReview({ deps: this.deps, run, turn, turnHistory: this.history.slice(this.turnStarts[turn]), files: [...this.track.abs], ui, signal });
+            const reviewer = this.autoTurn?.reviewer();
+            if (reviewer) { ui.info(`Auto: ${reviewer} reviews the changes, so the author does not check its own work.`); }
+            const issues = await selfReview({ deps: this.deps, run: reviewer ? { ...run, model: reviewer } : run, turn, turnHistory: this.history.slice(this.turnStarts[turn]), files: [...this.track.abs], ui, signal });
             if (issues) { this.history.push(issues); continue; }
           }
           // Ending a working turn with steps still open leaves the list (and the UI) stuck on a step: ask once to settle it.
@@ -685,6 +727,7 @@ export class Agent {
             // A held or refused call did not run: it is neither a failure or repeat for the loop guard nor a change.
             if (held.has(tc.id) || refused.has(tc.id)) { this.history.push({ role: 'tool', tool_call_id: tc.id, content: results[j] }); return; }
             const loopNudge = loop.observe(tc.function.name, tc.function.arguments, results[j], this.toolFor(tc.function.name)?.kind);
+            if (loopNudge && this.autoTurn) { autoMove(this.autoTurn.escalate(), 'the agent started repeating itself'); }
             const lockNote = this.noteDiagnosisRun(tc, results[j], external);
             // Many commands in a row without a file change: once per turn, ask the agent to decide (shellTraps.ts).
             let probeNote = '';
@@ -719,6 +762,7 @@ export class Agent {
         }
         if (refused.size) { ui.info('The agent tried the same call again after being told to stop; it was not run.'); }
         if (loop.stuck) {
+          if (this.autoTurn) { this.autoTurn.bad = true; }
           ui.info('Stopped: the agent kept repeating the same call even after it was blocked. Tell it what to look at next, then send your message to continue.');
           this.reportVerification(ui);
           return;

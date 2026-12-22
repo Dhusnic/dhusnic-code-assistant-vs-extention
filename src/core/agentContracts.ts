@@ -88,6 +88,12 @@ export interface AgentDeps {
   root: string;
   llm: LlmFn;
   getConfig: (opts: RunOptions) => Promise<LlmConfig> | LlmConfig;
+  /** What the Auto model chooses from: listed models, the user's usual one, pinned tiers, learned stats (autoModel.ts). */
+  autoModel?: () => import('./autoModel').AutoContext;
+  /** An Auto turn ended: how the model did, so later choices learn from it. */
+  autoOutcome?: (model: string, ok: boolean, ms: number) => void;
+  /** A model errored during an Auto turn: skip it for a while. */
+  autoFailed?: (model: string) => void;
   tools: () => Tool[];
   /** Defer rarely used tool groups until the model loads them (toolGroups.ts). Missing: on. */
   deferTools?: () => boolean;

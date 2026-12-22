@@ -1,4 +1,4 @@
-INFRAON CODE ASSISTANT 0.37.1 - INSTALL OR UPDATE (Windows)
+INFRAON CODE ASSISTANT 0.38.0 - INSTALL OR UPDATE (Windows)
 
 First install
 1. Right-click the zip -> Extract All (do not run from inside the zip).
@@ -21,6 +21,13 @@ What the installer does
 - Installs or updates the Infraon Code Assistant extension.
 - First install only: checks your key against the Infraon LLM gateway, then stores it in VS Code's
   encrypted storage.
+
+New in 0.38.0: Auto model. Pick "Auto" in the model list and each request goes to the model that fits it: the most
+accurate one for builds, refactors and hard bugs, a faster one for quick questions. If the model struggles (the same
+checks fail twice, or it loops) the turn moves to a stronger one; if a model errors out, the next best takes over;
+a different model reviews the changes. It learns from how each model does on your turns. Images and audio are
+handled by what the gateway lists: OCR always, a vision model when the request is about how something looks, and
+speech-to-text (whisper and similar) for audio files you attach. Pin a tier with infraonAssistant.autoModel.
 
 New in 0.37.1: every request is about 4k characters smaller (the system prompt and tool list leave out
 parts the request cannot use), so chats use fewer tokens. No settings change.
