@@ -13,6 +13,8 @@ import { CheckpointStore } from '../core/checkpoints';
 import { CentralPolicy, clampMode, isMcpAllowed, isModelAllowed, loadPolicy } from '../core/centralPolicy';
 import { MemoryCache, loadMemoryText } from '../core/memoryFiles';
 import { ModelTask, RoutingConfig, routeModel } from '../core/modelRouting';
+import { AUTO_MODEL, AutoConfig, AutoContext, isAutoModel, pickAutoModel } from '../core/autoModel';
+import { ModelStats, recordTurn } from '../core/modelProfiles';
 import { parseTeamSources, syncTeamSkills } from '../core/teamSkills';
 import { SkillDoctor, environmentNote, formatDoctorReport, nodeDoctorDeps } from '../core/skillDoctor';
 import { createImageViewTool } from '../core/imageView';
@@ -60,6 +62,9 @@ const OTHER_WORKSPACE = 'That session belongs to another workspace. Open it from
 export interface SidebarSink { refresh(): void }
 
 /** Extension-wide owner of sessions, agents, tools, storage and every open session tab. */
+/** How long Auto skips a model that errored. */
+const AUTO_DOWN_MS = 5 * 60_000;
+
 export class Hub {
   readonly store: SessionStore2;
   readonly manager: SessionManager;
@@ -395,7 +400,23 @@ export class Hub {
   llmFor(sid: string): LlmFn { return this.safety.wrapLlm(sid, this.usage.wrap(streamChat, sid)); }
 
   get routing(): RoutingConfig { return { ...this.cfg.get<RoutingConfig>('modelRouting', {}), ...this.policy.routing }; }
-  routeModel(task: ModelTask, selected: string): string { return routeModel(task, this.routing, { selected, available: this.models }); }
+  /** Models that errored during an Auto turn, and until when Auto skips them. */
+  private readonly autoDown = new Map<string, number>();
+  /** What the Auto model chooses from: the listed models, the user's usual model, pinned tiers, how each model has done, and which are down. */
+  autoContext(): AutoContext {
+    const configured = this.policy.defaultModel || this.cfg.get<string>('model', '');
+    const base = this.models.includes(configured) ? configured : (this.models[0] ?? configured);
+    const now = Date.now();
+    const exclude = [...this.autoDown].filter(([, until]) => until > now).map(([m]) => m);
+    return { available: this.models, base, config: this.cfg.get<AutoConfig>('autoModel', {}), stats: this.ctx.globalState.get<Record<string, ModelStats>>('autoModelStats', {}), exclude };
+  }
+  private autoOutcome(model: string, ok: boolean, ms: number): void {
+    const stats = this.ctx.globalState.get<Record<string, ModelStats>>('autoModelStats', {});
+    void this.ctx.globalState.update('autoModelStats', recordTurn(stats, model, ok, ms));
+    if (ok) { this.autoDown.delete(model); }
+  }
+  routeModel(task: ModelTask, selected: string): string {
+    if (isAutoModel(selected)) { selected = pickAutoModel('standard', this.autoContext()); } return routeModel(task, this.routing, { selected, available: this.models }); }
 
   private async prepareWorktree(sid: string, aid: string, type: AgentType): Promise<AgentWorktreeRef | undefined> {
     if (type.readOnly || !this.cfg.get<boolean>('agentWorktrees', false)) { return undefined; }
@@ -529,6 +550,9 @@ export class Hub {
       guard: this.safety.guardFor(sid, aid, root, !!sub),
       llm: this.llmFor(sid),
       getConfig: (o) => this.llmConfig(o.model),
+      autoModel: () => this.autoContext(),
+      autoOutcome: (m, ok, ms) => this.autoOutcome(m, ok, ms),
+      autoFailed: (m) => { this.autoDown.set(m, Date.now() + AUTO_DOWN_MS); },
       tools: () => (sub ? toolsForType(this.allTools(sid, `${sid}#${aid}`), sub, DELEGATION_TOOLS) : this.allTools(sid)),
       deferTools: () => this.cfg.get<boolean>('deferRareTools', true),
       memory: () => this.loadMemory(),
@@ -568,6 +592,8 @@ export class Hub {
 
   /** The model to use: the requested one, or the policy's choice when the policy does not allow it. */
   private allowedModel(model: string): string {
+    // "auto" is a mode, not a model: each request picks a listed model (autoModel.ts), and anything that needs one now gets the everyday model.
+    if (isAutoModel(model)) { return AUTO_MODEL; }
     if (isModelAllowed(this.policy, model)) { return model; }
     return this.policy.defaultModel ?? this.policy.allowedModels?.find((m) => !m.includes('*')) ?? model;
   }
@@ -595,7 +621,8 @@ export class Hub {
       if (apiKey) { await this.ctx.secrets.store('infraonAssistant.apiKey', apiKey); }
     }
     if (!apiKey) { throw new Error('No API key set. Run "Infraon Assistant: Set API Key".'); }
-    const chosen = this.allowedModel(model || this.defaults().model);
+    let chosen = this.allowedModel(model || this.defaults().model);
+    if (isAutoModel(chosen)) { chosen = pickAutoModel('standard', this.autoContext()); }
     if (!isModelAllowed(this.policy, chosen)) { throw new Error(`Your organization's policy does not allow the model "${chosen}".`); }
     const idle = this.cfg.get<number>('llmIdleTimeoutSeconds', 180);
     const { temperature, sampling } = resolveSampling(chosen, this.samplingOverride());
@@ -796,7 +823,7 @@ export class Hub {
       this.models = (await listModels(await this.llmConfig(undefined, false))).filter((m) => isModelAllowed(this.policy, m));
       this.health = { ok: true, ms: Date.now() - t0, at: Date.now() };
       const d = this.defaults();
-      if (this.models.length && !this.models.includes(d.model)) { this.setDefaults({ model: this.models[0] }); }
+      if (this.models.length && !isAutoModel(d.model) && !this.models.includes(d.model)) { this.setDefaults({ model: this.models[0] }); }
     } catch (e: any) {
       this.health = { ok: false, ms: Date.now() - t0, error: e.message ?? String(e), at: Date.now() };
     }

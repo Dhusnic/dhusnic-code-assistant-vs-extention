@@ -10,6 +10,7 @@ import { CodeIndex, formatCodeHits } from './codeSearch';
 import { reportNewErrors, takeBaseline } from './editDiagnostics';
 import type { SemanticRanker } from './hybridSearch';
 import { createFileOpsTools } from './fileOps';
+import { deferRare } from './toolGroups';
 import { createSnippetTool } from './snippet';
 import { shellTrapNotes, withNotes } from './shellTraps';
 
@@ -607,7 +608,8 @@ export function createFsTools(opts: FsToolsOptions = {}): Tool[] {
         return formatCodeHits(hits, String(a.query ?? ''), idx.truncated, scope.prefix);
       },
     },
-    ...createFileOpsTools({ invalidate: (root) => indexFor(root).invalidate() }),
+    // create_dir, copy_path and file_info are deferred behind load_tools (toolGroups.ts).
+    ...deferRare(createFileOpsTools({ invalidate: (root) => indexFor(root).invalidate() })),
     {
       kind: 'exec',
       spec: fnSpec('run_command',

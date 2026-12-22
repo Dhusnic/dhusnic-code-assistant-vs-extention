@@ -55,7 +55,7 @@ export function buildSessionHtml(p: HtmlParts): string {
   <div id="attach"></div>
   <textarea id="in" rows="2" placeholder="Ask anything, @ to mention a file, / for commands, paste a screenshot"></textarea>
   <div id="tools">
-    <button class="pill" id="clipBtn" title="Attach screenshots or images">${CLIP}</button>
+    <button class="pill" id="clipBtn" title="Attach screenshots, images or audio">${CLIP}</button>
     <button class="pill" id="skillsPill" title="Skills: create, manage and run (/skills)">${BOLT}<span>Skills</span></button>
     <button class="pill" id="modePill" title="Permission mode (Shift+Tab to cycle)"><span>Ask before edits</span>${CHEVRON}</button>
     <button class="pill" id="effortPill" title="Reasoning effort"><span>Effort: Medium</span>${CHEVRON}</button>
@@ -64,7 +64,7 @@ export function buildSessionHtml(p: HtmlParts): string {
     <button id="stop" title="Stop this agent">${STOP}</button>
     <button id="send" title="Send (Enter)">${ARROW_UP}</button>
   </div>
-  <input type="file" id="file" accept="image/*" multiple hidden>
+  <input type="file" id="file" accept="image/*,audio/*" multiple hidden>
 </div>
 ${scripts(p)}
 </body></html>`;

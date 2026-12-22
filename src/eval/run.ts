@@ -29,6 +29,9 @@
  * writes this model's sampling profile into every request so all agents sample the same way. Cline runs isolated
  * and cut off from every host but the proxy (see cline.ts). --cline points at the Cline install (default: the one
  * on PATH, or INFRAON_EVAL_CLINE). History is only written for this extension's own runs.
+ *
+ * --grade-before-review also grades the code just before the self-review, and the report says how many runs the
+ * review fixed and how many it broke (runner.ts, reviewLines).
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -46,13 +49,14 @@ interface Args {
   agents: AgentKind[]; cline?: string; clineThinking?: string; nativeSampling: boolean; diagnoseFirst?: 'auto' | 'off'; clearOldResults?: boolean; clearFinishedRequests?: boolean;
   selfReview: SelfReviewSetting;
   requirements: boolean;
+  gradeBeforeReview: boolean;
 }
 
 /** Marks "use the default history file" until the tasks folder is known. */
 export const DEFAULT_HISTORY = '<default>';
 
 export function parseArgs(argv: string[]): Args | string {
-  const a: Args = { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false, selfReview: SELF_REVIEW_DEFAULT, requirements: false, diagnoseFirst: 'auto' };
+  const a: Args = { effort: 'medium', repeat: 1, keep: false, agents: ['infraon'], nativeSampling: false, selfReview: SELF_REVIEW_DEFAULT, requirements: false, diagnoseFirst: 'auto', gradeBeforeReview: false };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const val = () => { const v = argv[++i]; if (v === undefined) { throw new Error(`${k} needs a value`); } return v; };
@@ -79,6 +83,7 @@ export function parseArgs(argv: string[]): Args | string {
         case '--clear-finished': { const v = val(); if (v !== 'on' && v !== 'off') { return `--clear-finished must be on or off (got ${v})`; } a.clearFinishedRequests = v === 'on'; break; }
         case '--diagnose-first': { const v = val(); if (v !== 'auto' && v !== 'off') { return `--diagnose-first must be auto or off (got ${v})`; } a.diagnoseFirst = v; break; }
         case '--requirements': { const v = val(); if (v !== 'on' && v !== 'off') { return `--requirements must be on or off (got ${v})`; } a.requirements = v === 'on'; break; }
+        case '--grade-before-review': a.gradeBeforeReview = true; break;
         case '--help': case '-h': return 'help';
         default: return `unknown option ${k}`;
       }
@@ -89,7 +94,7 @@ export function parseArgs(argv: string[]): Args | string {
 
 const USAGE = 'Usage: npm run eval -- [--tasks <dir>] [--filter <regex>] [--model <id>] [--effort low|medium|high|max] [--repeat N] [--keep] [--history | --history-file <file>]\n'
   + '                    [--agent infraon|cline|both] [--cline <path to cline install>] [--cline-thinking none|low|medium|high|xhigh] [--native-sampling] [--diagnose-first auto|off]\n'
-  + '                    [--self-review off|medium|high|always] [--requirements on|off] [--clear-old-results on|off] [--clear-finished on|off]';
+  + '                    [--self-review off|medium|high|always] [--requirements on|off] [--clear-old-results on|off] [--clear-finished on|off] [--grade-before-review]';
 
 /** The extension version from the package.json above this file (out/eval or src/eval), or "unknown". */
 export function extensionVersion(start = __dirname): string {
@@ -165,7 +170,7 @@ async function main(): Promise<number> {
     report = await runEval({
       tasks, effort: args.effort, repeat: args.repeat, keep: args.keep, logDir, print: (l) => console.log(l),
       llmConfig, agents: args.agents, meter, cline, diagnoseFirst: args.diagnoseFirst, selfReview: args.selfReview, requirements: args.requirements,
-      clearOldResults: args.clearOldResults, clearFinishedRequests: args.clearFinishedRequests,
+      clearOldResults: args.clearOldResults, clearFinishedRequests: args.clearFinishedRequests, gradeBeforeReview: args.gradeBeforeReview,
       onRun: (_r, runs) => savePartial(runs),
     }, { llm: streamChat });
     if (meter) { report.forcedSampling = meter.forced(); }

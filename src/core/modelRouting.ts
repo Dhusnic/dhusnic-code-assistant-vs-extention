@@ -23,6 +23,8 @@ const FAST_WORDS = ['lite', 'mini', 'small', 'haiku', 'flash', 'fast', 'turbo'];
 
 const words = (model: string): string[] => model.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 const isChat = (model: string): boolean => !!model.trim() && !NON_CHAT_RE.test(model);
+export const isChatModel = isChat;
+export const isVisionModel = (model: string): boolean => VISION_RE.test(model);
 
 function fastRank(model: string): number {
   const w = words(model);

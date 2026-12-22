@@ -9,7 +9,7 @@ import { AgentType, DEFAULT_AGENT_TYPE } from './agentTypes';
 import { MAX_OPTIONS, MAX_QUESTIONS } from './questions';
 import { MAX_TODOS } from './todos';
 import { Effort, Mode, effortParams } from './policy';
-import { BASE_PROMPT, FANOUT_PROMPT, PLAN_FIRST_PROMPT, environmentSection } from './prompts';
+import { BASE_PROMPT, FANOUT_PROMPT, PLAN_FIRST_PROMPT, basePrompt, environmentSection } from './prompts';
 import { SKILLS_PROMPT } from './skills';
 
 /** Wraps mid-turn user messages so the model knows they arrived while it was working. */
@@ -106,13 +106,19 @@ export const PLAN_SPEC: ToolSpec = fnSpec(PLAN_TOOL,
 const PLAN_PROMPT = `\n\nYou are in PLAN MODE. You may only read and search; you cannot edit files or run commands.
 Research the task thoroughly, then call the exit_plan_mode tool with a concrete plan for the user to approve: numbered steps, the files you will change, risks, and how you will verify the result. Do not write the plan only as chat text and do not start implementing until the plan is approved.`;
 
-/** `skills`: the model can load skills itself (the skill tool is offered), so it is told when to (SKILLS_PROMPT). */
-export function buildSystemPrompt(mode: Mode, effort: Effort, root: string, memory: string, activeFile?: string, subagent = false, extra = '', checks = '', roots?: WorkspaceRoot[], planFirst = false, skills = false): string {
+/**
+ * `skills`: the model can load skills itself (the skill tool is offered), so it is told when to (SKILLS_PROMPT).
+ * `tools`: the names of the tools this request offers. When given, sections about tools that are not offered are left
+ * out (the internet section without a web tool, the fan-out section without the agent tool); omitted, every section
+ * is sent.
+ */
+export function buildSystemPrompt(mode: Mode, effort: Effort, root: string, memory: string, activeFile?: string, subagent = false, extra = '', checks = '', roots?: WorkspaceRoot[], planFirst = false, skills = false, tools?: string[]): string {
   const hint = effortParams(effort).hint;
+  const offered = (name: string) => !tools || tools.includes(name);
   return [
-    BASE_PROMPT,
+    tools ? basePrompt(tools.some((t) => t.startsWith('web_'))) : BASE_PROMPT,
     mode === 'plan' ? PLAN_PROMPT : '',
-    subagent ? SUBAGENT_PROMPT : `\n\n${FANOUT_PROMPT}`,
+    subagent ? SUBAGENT_PROMPT : offered(AGENT_TOOL) ? `\n\n${FANOUT_PROMPT}` : '',
     skills ? `\n\n${SKILLS_PROMPT}` : '',
     extra ? `\n\n${extra}` : '',
     hint ? `\n\nEffort guidance: ${hint}` : '',

@@ -2,7 +2,7 @@
     "name": "infraon-code-assistant",
     "displayName": "Infraon Code Assistant",
     "description": "Agentic AI coding assistant powered by the company-hosted LLM",
-    "version": "0.37.0",
+    "version": "0.38.0",
     "publisher": "infraon",
     "engines": {
         "vscode": "^1.90.0"
@@ -349,6 +349,18 @@
                         "additionalProperties": false,
                         "description": "Use specific models for smaller jobs. Anything left empty uses the model selected in the chat.",
                         "order": 8
+                    },
+                    "infraonAssistant.autoModel": {
+                        "type": "object",
+                        "default": {},
+                        "properties": {
+                            "fast": { "type": "string" },
+                            "standard": { "type": "string" },
+                            "strong": { "type": "string" }
+                        },
+                        "additionalProperties": false,
+                        "markdownDescription": "Used when the model picker is set to **Auto**. Each request is sized up and sent to the model that fits: `fast` for quick questions and lookups, `strong` for builds, refactors and hard bugs, `standard` for everything else. Leave a tier empty to let Auto choose from the gateway's model list (measured accuracy and speed, adjusted by how each model has done on your turns).",
+                        "order": 9
                     }
                 }
             },

@@ -35,8 +35,11 @@ const task = (description: string, prompt: string, id = `t_${description}`) => c
 test('task tool is offered to the parent, never to a sub-agent; sub-agent is read-only', async () => {
   const r = routed([task('look', 'find things'), text('parent done')], [text('report')]);
   await agentFor(await tmpDir(), r.fn).send('go', OPTS, recordingUi());
-  const parent = r.seen.find((s) => s.who === 'parent')!;
+  const parents = r.seen.filter((s) => s.who === 'parent');
   const child = r.seen.find((s) => s.who === 'child')!;
+  // Deferred until used (toolGroups.ts): listed under load_tools first, sent once the parent has called it.
+  assert.ok(!parents[0].tools.includes(TASK_TOOL) && parents[0].tools.includes('load_tools'));
+  const parent = parents[parents.length - 1];
   assert.ok(parent.tools.includes(TASK_TOOL) && parent.tools.includes('write_file'));
   assert.ok(!child.tools.includes(TASK_TOOL), 'no nested delegation');
   for (const forbidden of ['write_file', 'edit_file', 'run_command']) { assert.ok(!child.tools.includes(forbidden), forbidden); }

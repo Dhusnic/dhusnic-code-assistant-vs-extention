@@ -16,8 +16,8 @@
  *   snippet.ts         run_snippet, and the once-per-turn reminder to try changed source code with it before finishing
  *   shellTraps.ts      notes on PowerShell 5.1 traps in run_command output, and the once-per-turn probe-loop note
  *   requestChecklist.ts  the request as a numbered checklist for the end-of-turn reminder; confirming a question's answer
- *   toolGroups.ts      the browser testing tools, whose specs are sent only once the model loads them with
- *                      load_tools, so they do not cost tokens on every request
+ *   toolGroups.ts      rarely used tools (browser, rare file tools, sub-agents), whose specs are sent only once the
+ *                      model loads them with load_tools, so they do not cost tokens on every request
  *   requirements.ts    before a turn that changed code ends: the request's rules, quoted, each proven by a command that
  *                      passed after the last change (record_requirements); reminds once for the list, once for the runs
  */
@@ -38,6 +38,7 @@ import { LoopGuard, withNudge } from './loopGuard';
 import { EDIT_STAT_TOOLS } from './editStats';
 import { AgentDeps, AgentUi, ApprovalRequest, QueuedInput, RunOptions, ToolRequest } from './agentContracts';
 import { selfReview, shouldSelfReview } from './selfReview';
+import { AutoRouter, isAutoModel } from './autoModel';
 import { REQUIREMENTS_SPEC, REQUIREMENTS_TOOL, RequirementsState, acceptedMessage, validateRequirements } from './requirements';
 import { PlanFirstGate, planFirstActive, planFirstMessage } from './planFirst';
 import { DIAGNOSE_FIRST_REMINDER, DIAGNOSIS_SPEC, DIAGNOSIS_TOOL, DiagnosisState, MAX_HOLDS, SNIPPET_ID, evaluateDiagnosis, holdMessage, isReproductionPath, looksLikeBugReport, reproCheck, rerunHint, verdictMessage } from './diagnosis';
@@ -48,7 +49,7 @@ import { MANY_PROBES, PROBE_LOOP_NOTE } from './shellTraps';
 import { CHECKLIST_MESSAGE, CONFIRM_ANSWER_MESSAGE, checklistText, looksLikeQuestion, requirementList } from './requestChecklist';
 
 const SNIPPET_TOOL = 'run_snippet';
-import { LOAD_TOOLS, deferredGroups, groupsUsedIn, loadToolsSpec, parseLoadArgs } from './toolGroups';
+import { DELEGATION_GROUP, LOAD_TOOLS, deferredGroups, groupsUsedIn, loadToolsSpec, parseLoadArgs } from './toolGroups';
 import {
   AGENT_TOOL, DELEGATION_TOOLS, PLAN_SPEC, PLAN_TOOL, QUESTION_SPEC, QUESTION_TOOL, SEND_SPEC, SEND_TOOL, TODO_SPEC, TODO_TOOL,
   agentToolSpec, buildSystemPrompt, queuedMessageText,
@@ -348,6 +349,7 @@ export class Agent {
     this.cancel();
     this.history = [...state.history];
     this.loadedGroups = groupsUsedIn(this.history, this.deps.tools());
+    if (this.history.some((m) => m.tool_calls?.some((tc) => tc.function.name === AGENT_TOOL || tc.function.name === SEND_TOOL))) { this.loadedGroups.add(DELEGATION_GROUP); }
     this.turnStarts = [...state.turnStarts];
     // Files may have changed while the session was closed: everything must be read again before it is edited.
     this.reads.clear();
@@ -372,15 +374,19 @@ export class Agent {
 
   /** Whether rarely used tool groups are deferred until loaded (on unless the host turns it off). */
   private get deferring(): boolean { return this.deps.deferTools?.() ?? true; }
+  /** Whether the sub-agent tools (and the system prompt's fan-out section) are sent: loaded, or nothing is deferred. */
+  private get delegationLoaded(): boolean { return !this.deferring || this.loadedGroups.has(DELEGATION_GROUP); }
 
   protected specsFor(mode: Mode): ToolSpec[] {
     const all = this.deps.tools().filter((t) => isAllowed(mode, t.kind));
     const deferred = this.deferring ? deferredGroups(all, this.loadedGroups) : new Map<string, string[]>();
     const specs = all.filter((t) => !t.group || !deferred.has(t.group)).map((t) => t.spec);
+    // The sub-agent tools are a deferred group too, but specs rather than Tool objects (toolGroups.ts).
+    const delegate = !this.deps.subagent && this.delegationLoaded;
+    if (!this.deps.subagent && !delegate) { deferred.set(DELEGATION_GROUP, [AGENT_TOOL, ...(this.deps.sendToAgent ? [SEND_TOOL] : [])]); }
     if (deferred.size) { specs.push(loadToolsSpec(deferred)); }
     const delegation = this.deps.subagent ? [] : [
-      agentToolSpec(this.deps.agentTypes?.() ?? BUILTIN_AGENT_TYPES.filter((t) => t.readOnly)),
-      ...(this.deps.sendToAgent ? [SEND_SPEC] : []),
+      ...(delegate ? [agentToolSpec(this.deps.agentTypes?.() ?? BUILTIN_AGENT_TYPES.filter((t) => t.readOnly)), ...(this.deps.sendToAgent ? [SEND_SPEC] : [])] : []),
       QUESTION_SPEC,
     ];
     const skill = this.deps.skills ? skillToolSpec(this.deps.skills()) : undefined;
@@ -394,6 +400,21 @@ export class Agent {
 
   /** `display` is the text shown in the UI when `userText` was expanded (e.g. @file attachments). */
   async send(userText: string, opts: RunOptions, ui: AgentUi, display?: string): Promise<void> {
+    this.autoTurn = undefined;
+    const t0 = Date.now();
+    let threw = false;
+    try { await this.sendTurn(userText, opts, ui, display); }
+    catch (e) { threw = true; throw e; }
+    finally {
+      // Auto: the model that ended the turn learns how it went (modelProfiles.ts). A cancel says nothing about the model.
+      const a = this.autoTurn as AutoRouter | undefined;
+      if (a && !this.abort?.signal.aborted) { this.deps.autoOutcome?.(a.model, !a.bad && !threw, Date.now() - t0); }
+    }
+  }
+
+  private autoTurn?: AutoRouter;
+
+  private async sendTurn(userText: string, opts: RunOptions, ui: AgentUi, display?: string): Promise<void> {
     this.turnStarts.push(this.history.length);
     const turn = this.turnStarts.length - 1;
     // The active file goes with the message, not into the system prompt: a system prompt that changes whenever the
@@ -419,7 +440,23 @@ export class Agent {
     this.reqs = !this.deps.subagent && this.deps.requirements?.() ? new RequirementsState() : undefined;
     this.abort = new AbortController();
     const { signal } = this.abort;
+    // Auto model: size up this request and use the model that fits it (autoModel.ts). It can move up a tier mid-turn.
+    if (isAutoModel(opts.model) && this.deps.autoModel?.().available.length) {
+      const auto = new AutoRouter({ text: userText, effort: opts.effort, mode: opts.mode, subagent: !!this.deps.subagent }, () => this.deps.autoModel!());
+      const pick = auto.start();
+      opts.model = pick.model;
+      this.autoTurn = auto;
+      if (!this.deps.subagent) { ui.info(`Auto: using ${pick.model} (${pick.tier}), because this is ${pick.reason}.`); }
+    }
     const run: RunOptions = { ...opts };
+    /** Auto only: moves the turn to another model and says so. False when there is nowhere to go. */
+    const autoMove = (pick: ReturnType<AutoRouter['escalate']>, why: string): boolean => {
+      if (!pick) { return false; }
+      this.deps.autoOutcome?.(opts.model, false, 0);
+      opts.model = run.model = pick.model;
+      ui.info(`Auto: switching to ${pick.model} (${pick.tier}), because ${why}.`);
+      return true;
+    };
     const ep = { ...effortParams(run.effort) };
     const limits = this.deps.limits?.() ?? {};
     if (limits.maxIterations && limits.maxIterations > 0) { ep.maxIterations = Math.floor(limits.maxIterations); }
@@ -479,7 +516,8 @@ export class Agent {
         const canLoadSkills = specs.some((sp) => sp.function.name === SKILL_TOOL);
         const system: ChatMessage = {
           role: 'system',
-          content: buildSystemPrompt(run.mode, run.effort, this.deps.root, memory, undefined, !!this.deps.subagent, this.deps.extraSystem ?? '', checksSection, roots, planFirstOn(), canLoadSkills),
+          content: buildSystemPrompt(run.mode, run.effort, this.deps.root, memory, undefined, !!this.deps.subagent, this.deps.extraSystem ?? '', checksSection, roots, planFirstOn(), canLoadSkills,
+            specs.map((sp) => sp.function.name)),
         };
         // Measured before compacting, so the threshold counts this request's system prompt and tools too.
         this.lastContext = measureContext(system.content ?? '', memory, specs);
@@ -499,6 +537,12 @@ export class Agent {
             });
           } finally { ui.modelCall?.('done'); }
         } catch (e) {
+          // Auto: a model that errors out is skipped for a while and the next best takes over.
+          if (this.autoTurn && !signal.aborted && (e as Error)?.message !== 'Cancelled' && !isContextLengthError(e)) {
+            const failed = opts.model;
+            const pick = this.autoTurn.failover(failed);
+            if (pick) { this.deps.autoFailed?.(failed); autoMove(pick, `${failed} failed (${String((e as Error)?.message ?? e).slice(0, 120)})`); continue; }
+          }
           // Too long for the model: learn its real limit from the error, shorten the conversation and try again.
           if (!isContextLengthError(e) || overflows >= MAX_OVERFLOW_RETRIES) { throw e; }
           overflows++;
@@ -577,10 +621,12 @@ export class Agent {
             if (failed) {
               if (checkRounds < maxCheckRounds && !stuck) {
                 checkRounds++;
+                if (checkRounds >= 2 && this.autoTurn) { autoMove(this.autoTurn.escalate(), `the checks failed ${checkRounds} times in a row`); }
                 this.history.push({ role: 'user', content: checkFailureMessage(digest, checkRounds, maxCheckRounds), display: `Checks failed: ${failed.name}` });
                 continue;
               }
               checksUnresolved = true;
+              if (this.autoTurn) { this.autoTurn.bad = true; }
               ui.info(stuck
                 ? `Project checks are still failing (${failed.name}: ${failed.command}) with the same errors after the last fix attempt, so no more automatic retries. Review the output above.`
                 : `Project checks are still failing (${failed.name}: ${failed.command}) after ${maxCheckRounds} fix attempts. Review the output above.`);
@@ -621,7 +667,9 @@ export class Agent {
           // Once per turn that changed files: a fresh-context review of the diff; issues go back to the model (selfReview.ts).
           if (!reviewed && !checksUnresolved && shouldSelfReview(this.deps.selfReview?.(), run.effort, run.mode, !!this.deps.subagent, this.track.abs.size)) {
             reviewed = true;
-            const issues = await selfReview({ deps: this.deps, run, turn, turnHistory: this.history.slice(this.turnStarts[turn]), files: [...this.track.abs], ui, signal });
+            const reviewer = this.autoTurn?.reviewer();
+            if (reviewer) { ui.info(`Auto: ${reviewer} reviews the changes, so the author does not check its own work.`); }
+            const issues = await selfReview({ deps: this.deps, run: reviewer ? { ...run, model: reviewer } : run, turn, turnHistory: this.history.slice(this.turnStarts[turn]), files: [...this.track.abs], ui, signal });
             if (issues) { this.history.push(issues); continue; }
           }
           // Ending a working turn with steps still open leaves the list (and the UI) stuck on a step: ask once to settle it.
@@ -679,6 +727,7 @@ export class Agent {
             // A held or refused call did not run: it is neither a failure or repeat for the loop guard nor a change.
             if (held.has(tc.id) || refused.has(tc.id)) { this.history.push({ role: 'tool', tool_call_id: tc.id, content: results[j] }); return; }
             const loopNudge = loop.observe(tc.function.name, tc.function.arguments, results[j], this.toolFor(tc.function.name)?.kind);
+            if (loopNudge && this.autoTurn) { autoMove(this.autoTurn.escalate(), 'the agent started repeating itself'); }
             const lockNote = this.noteDiagnosisRun(tc, results[j], external);
             // Many commands in a row without a file change: once per turn, ask the agent to decide (shellTraps.ts).
             let probeNote = '';
@@ -713,6 +762,7 @@ export class Agent {
         }
         if (refused.size) { ui.info('The agent tried the same call again after being told to stop; it was not run.'); }
         if (loop.stuck) {
+          if (this.autoTurn) { this.autoTurn.bad = true; }
           ui.info('Stopped: the agent kept repeating the same call even after it was blocked. Tell it what to look at next, then send your message to continue.');
           this.reportVerification(ui);
           return;
@@ -1205,12 +1255,13 @@ export class Agent {
   private execLoadTools(id: string, rawArgs: string, ui: AgentUi): string {
     const tools = this.deps.tools();
     const available = new Set(tools.filter((t) => t.group).map((t) => t.group as string));
+    if (!this.deps.subagent) { available.add(DELEGATION_GROUP); }
     const v = parseLoadArgs(rawArgs, available);
     ui.toolStart(id, LOAD_TOOLS, 'meta', rawArgs, `Loaded tools: ${v.groups?.join(', ') ?? '?'}`);
     const finish = (ok: boolean, text: string): string => { ui.toolEnd(id, ok, text); return text; };
     if (!v.groups) { return finish(false, `ERROR: ${v.error}.`); }
     for (const g of v.groups) { this.loadedGroups.add(g); }
-    const lines = v.groups.map((g) => `${g}: ${tools.filter((t) => t.group === g).map((t) => t.spec.function.name).join(', ')}`);
+    const lines = v.groups.map((g) => `${g}: ${g === DELEGATION_GROUP ? [AGENT_TOOL, ...(this.deps.sendToAgent ? [SEND_TOOL] : [])].join(', ') : tools.filter((t) => t.group === g).map((t) => t.spec.function.name).join(', ')}`);
     return finish(true, `Loaded. These tools are available from your next step on:\n${lines.join('\n')}`);
   }
 
@@ -1299,6 +1350,8 @@ export class Agent {
     // Every call follows the mode the user has selected now, not the one the turn started with (sub-agents inherit it).
     this.syncMode(opts);
     if (name === PLAN_TOOL) { return this.execPlan(id, rawArgs, opts, ui, signal); }
+    // Called by name without load_tools, the sub-agent tools still run, and are sent from now on.
+    if (name === AGENT_TOOL || name === SEND_TOOL) { this.loadedGroups.add(DELEGATION_GROUP); }
     if (name === AGENT_TOOL) { return this.execTask(id, rawArgs, opts, ui, signal); }
     if (name === SEND_TOOL) { return this.execSend(id, rawArgs, ui); }
     if (name === QUESTION_TOOL) { return this.execQuestion(id, rawArgs, ui, signal); }
