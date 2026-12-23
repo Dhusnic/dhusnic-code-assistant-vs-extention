@@ -5,23 +5,26 @@
 //! just three kinds of request out of one directory:
 //!   GET|HEAD /infraon-assistant/updates/latest.json   the manifest written by scripts/sign-update.js
 //!   GET|HEAD /infraon-assistant/updates/<name>.vsix   a package named in the manifest
+//!   GET|HEAD /infraon-assistant/downloads/<name>.zip  first-install packages (from --downloads-dir)
 //!   GET      /healthz                                 "ok"
 //! Anything else is 404/405. File names are matched against a strict whitelist, so there is no path traversal.
 //! Publishing is "copy the .vsix, then latest.json into the directory"; nothing needs a restart.
 //!
-//! Usage: infraon-update-server [--dir <updates dir>] [--listen <addr:port>]
-//!   env INFRAON_UPDATE_DIR (default ./updates), INFRAON_UPDATE_LISTEN (default 0.0.0.0:8787)
+//! Usage: infraon-update-server [--dir <updates dir>] [--downloads-dir <dir>] [--listen <addr:port>]
+//!   env INFRAON_UPDATE_DIR (default ./updates), INFRAON_DOWNLOADS_DIR (default ./downloads),
+//!   INFRAON_UPDATE_LISTEN (default 0.0.0.0:8787)
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 const PREFIX: &str = "/infraon-assistant/updates/";
+const DOWNLOADS_PREFIX: &str = "/infraon-assistant/downloads/";
 const MAX_CONNECTIONS: usize = 64;
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_HEADER_LINE: u64 = 8 * 1024;
@@ -29,22 +32,24 @@ const MAX_HEADERS: usize = 100;
 
 fn main() {
     let mut dir = std::env::var("INFRAON_UPDATE_DIR").unwrap_or_else(|_| "./updates".into());
+    let mut downloads = std::env::var("INFRAON_DOWNLOADS_DIR").unwrap_or_else(|_| "./downloads".into());
     let mut listen = std::env::var("INFRAON_UPDATE_LISTEN").unwrap_or_else(|_| "0.0.0.0:8787".into());
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--dir" => dir = args.next().unwrap_or_else(|| die("--dir needs a value")),
+            "--downloads-dir" => downloads = args.next().unwrap_or_else(|| die("--downloads-dir needs a value")),
             "--listen" => listen = args.next().unwrap_or_else(|| die("--listen needs a value")),
             "-h" | "--help" => {
-                println!("infraon-update-server [--dir <updates dir>] [--listen <addr:port>]");
+                println!("infraon-update-server [--dir <updates dir>] [--downloads-dir <dir>] [--listen <addr:port>]");
                 return;
             }
             other => die(&format!("unknown argument {other}")),
         }
     }
-    let root = Arc::new(PathBuf::from(dir));
+    let root = Arc::new(Roots { updates: PathBuf::from(dir), downloads: PathBuf::from(downloads) });
     let listener = TcpListener::bind(&listen).unwrap_or_else(|e| die(&format!("cannot listen on {listen}: {e}")));
-    eprintln!("serving {} on http://{listen}{PREFIX}", root.display());
+    eprintln!("serving {} on http://{listen}{PREFIX} and {} on {DOWNLOADS_PREFIX}", root.updates.display(), root.downloads.display());
     let active = Arc::new(AtomicUsize::new(0));
     for conn in listener.incoming() {
         let Ok(stream) = conn else { continue };
@@ -67,7 +72,7 @@ fn die(msg: &str) -> ! {
 }
 
 /// Reads one request line and discards the headers; every response closes the connection.
-fn handle(stream: TcpStream, root: &Path) -> io::Result<()> {
+fn handle(stream: TcpStream, root: &Roots) -> io::Result<()> {
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -90,12 +95,18 @@ fn handle(stream: TcpStream, root: &Path) -> io::Result<()> {
     if path == "/healthz" {
         return respond(&stream, 200, "OK", &[("Content-Type", "text/plain")], b"ok\n", head_only);
     }
-    let Some(name) = path.strip_prefix(PREFIX) else { return not_found(&stream, head_only) };
-    let Some((content_type, cache)) = classify(name) else { return not_found(&stream, head_only) };
-    let Ok(file) = File::open(root.join(name)) else { return not_found(&stream, head_only) };
+    let (name, dir, kind) = if let Some(n) = path.strip_prefix(PREFIX) {
+        (n, &root.updates, classify(n))
+    } else if let Some(n) = path.strip_prefix(DOWNLOADS_PREFIX) {
+        (n, &root.downloads, classify_download(n))
+    } else {
+        return not_found(&stream, head_only);
+    };
+    let Some((content_type, cache, disposition)) = kind else { return not_found(&stream, head_only) };
+    let Ok(file) = File::open(dir.join(name)) else { return not_found(&stream, head_only) };
     let len = file.metadata()?.len();
     let mut head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {len}\r\nCache-Control: {cache}\r\n{disposition}X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
     )
     .into_bytes();
     let mut out = &stream;
@@ -106,17 +117,35 @@ fn handle(stream: TcpStream, root: &Path) -> io::Result<()> {
     out.flush()
 }
 
-/// Only `latest.json` and `<safe name>.vsix` are served. Returns the content type and cache policy.
-fn classify(name: &str) -> Option<(&'static str, &'static str)> {
-    if name == "latest.json" {
-        return Some(("application/json", "no-cache")); // clients must see a new release at once
-    }
-    let safe = !name.is_empty()
+struct Roots {
+    updates: PathBuf,
+    downloads: PathBuf,
+}
+
+type Kind = Option<(&'static str, &'static str, &'static str)>; // content type, cache policy, extra header line
+
+fn safe_name(name: &str) -> bool {
+    !name.is_empty()
         && name.len() <= 128
         && !name.starts_with('.')
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_');
-    if safe && name.ends_with(".vsix") {
-        return Some(("application/octet-stream", "public, max-age=31536000, immutable")); // versioned names never change
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+}
+
+/// Only `latest.json` and `<safe name>.vsix` are served from the updates directory.
+fn classify(name: &str) -> Kind {
+    if name == "latest.json" {
+        return Some(("application/json", "no-cache", "")); // clients must see a new release at once
+    }
+    if safe_name(name) && name.ends_with(".vsix") {
+        return Some(("application/octet-stream", "public, max-age=31536000, immutable", "")); // versioned names never change
+    }
+    None
+}
+
+/// Only `<safe name>.zip` is served from the downloads directory, as an attachment.
+fn classify_download(name: &str) -> Kind {
+    if safe_name(name) && name.ends_with(".zip") {
+        return Some(("application/zip", "no-cache", "Content-Disposition: attachment\r\n"));
     }
     None
 }
@@ -146,6 +175,8 @@ mod tests {
     fn serves_only_manifest_and_vsix() {
         assert!(classify("latest.json").is_some());
         assert!(classify("infraon-code-assistant-0.38.2.vsix").is_some());
+        assert!(super::classify_download("InfraonCodeAssistant-Installer-0.38.2.zip").is_some());
+        assert!(super::classify_download("latest.json").is_none() && super::classify_download("../a.zip").is_none());
         for bad in ["", "../etc/passwd", "a/b.vsix", ".hidden.vsix", "x.zip", "latest.json.bak", "a b.vsix", "%2e%2e.vsix"] {
             assert!(classify(bad).is_none(), "{bad}");
         }

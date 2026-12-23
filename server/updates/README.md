@@ -30,9 +30,9 @@ Checking the route: `curl -k https://172.16.48.75:30400/infraon-assistant/update
 
 Copy `InfraonCodeAssistant-Installer-<version>.zip`, `InfraonCodeAssistant-Mac-Installer-<version>.zip` and `InfraonCodeAssistant-Linux-Installer-<version>.zip` from the repo root to `/srv/infraon-assistant/downloads/`. Every zip name ends with the release version, so links in older Teams posts keep working. The Teams message links to (for 0.37.1):
 
-- https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Installer-0.37.1.zip
-- https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Mac-Installer-0.37.1.zip
-- https://172.16.48.75:30400/infraon-assistant/downloads/InfraonCodeAssistant-Linux-Installer-0.37.1.zip
+- http://10.0.5.97:8787/infraon-assistant/downloads/InfraonCodeAssistant-Installer-0.37.1.zip
+- http://10.0.5.97:8787/infraon-assistant/downloads/InfraonCodeAssistant-Mac-Installer-0.37.1.zip
+- http://10.0.5.97:8787/infraon-assistant/downloads/InfraonCodeAssistant-Linux-Installer-0.37.1.zip
 
 ## Signing key
 
@@ -57,6 +57,6 @@ Users can set `infraonAssistant.autoUpdate: false` in their user settings. New r
 
 ```sh
 cd server/update-server && cargo build --release      # or build on the server itself
-./target/release/infraon-update-server --dir /srv/infraon-assistant/updates --listen 0.0.0.0:8787
+./target/release/infraon-update-server --dir /srv/infraon-assistant/updates --downloads-dir /srv/infraon-assistant/downloads --listen 0.0.0.0:8787
 node scripts/sign-update.js --vsix infraon-code-assistant-X.Y.Z.vsix --out <dir> --notes "…"   # then copy the .vsix, then latest.json
 ```
