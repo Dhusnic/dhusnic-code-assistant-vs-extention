@@ -3,7 +3,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { CentralPolicy } from '../../core/centralPolicy';
 import { LlmConfig, LlmFn, streamChat } from '../../core/llm';
-import { inferRouting } from '../../core/modelRouting';
+import { rankVision } from '../../core/modelCaps';
 import { ocrImage } from '../../core/ocr';
 import { WebCache } from '../../core/web/cache';
 import { WebLibrary } from '../../core/web/library';
@@ -156,19 +156,38 @@ export class WebService implements vscode.Disposable {
     return r.content;
   }
 
-  /** A vision model, when the routing names one or one of the gateway's models is recognisably multimodal. */
-  visionModel(): string | undefined {
-    return this.host.routing.vision || inferRouting(this.host.models).vision;
+  /** Models that rejected an image lately, and until when they are skipped. */
+  private readonly visionDown = new Map<string, number>();
+  private downNow(): Set<string> { const now = Date.now(); return new Set([...this.visionDown].filter(([, t]) => t > now).map(([m]) => m)); }
+
+  /** Models to try for an image, best first: the pinned one, the chat model itself if it sees, then the most accurate seeing models (modelCaps.ts). */
+  visionCandidates(): string[] {
+    const selected = this.host.defaultModel();
+    return rankVision(this.host.models, { selected: selected === 'auto' ? undefined : selected, pinned: this.host.routing.vision, down: this.downNow() });
   }
 
+  /** The vision model that would be tried first, or none when no listed model is known to read images. */
+  visionModel(): string | undefined { return this.visionCandidates()[0]; }
+
+  /** Describes an image with the first vision model that accepts it; one that rejects it is skipped for 30 minutes. */
   async describeImage(dataUrl: string, question: string, signal: AbortSignal): Promise<string> {
-    const model = this.visionModel();
-    if (!model) { return ''; }
-    const cfg = { ...(await this.host.llmConfig(model, false)), temperature: 0, maxTokens: 1500 };
-    // OpenAI-style multimodal content: the image goes to the company gateway only, never to a third party.
-    const content = [{ type: 'text', text: question }, { type: 'image_url', image_url: { url: dataUrl } }] as unknown as string;
-    const r = await streamChat(cfg, [{ role: 'user', content }], [], () => undefined, signal);
-    return r.content;
+    let last: unknown;
+    for (const model of this.visionCandidates().slice(0, 3)) {
+      try {
+        const cfg = { ...(await this.host.llmConfig(model, false)), temperature: 0, maxTokens: 1500 };
+        // OpenAI-style multimodal content: the image goes to the company gateway only, never to a third party.
+        const content = [{ type: 'text', text: question }, { type: 'image_url', image_url: { url: dataUrl } }] as unknown as string;
+        const r = await streamChat(cfg, [{ role: 'user', content }], [], () => undefined, signal);
+        if (r.content.trim()) { return r.content; }
+        last = new Error('empty answer');
+      } catch (e) {
+        if (signal.aborted) { throw e; }
+        last = e;
+        this.visionDown.set(model, Date.now() + 30 * 60_000);
+      }
+    }
+    if (last) { throw last instanceof Error ? last : new Error(String(last)); }
+    return '';
   }
 
   /* ------------------------------------------------------------------ commands */

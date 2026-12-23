@@ -1,0 +1,12 @@
+#!/usr/bin/expect -f
+# Runs ssh/scp and answers the password prompt from $INFRAON_SSH_PASSWORD. Used by common.sh only when no SSH key works.
+set timeout 600
+set cmd [lindex $argv 0]
+set rest [lrange $argv 1 end]
+spawn $cmd -o StrictHostKeyChecking=accept-new -o PubkeyAuthentication=no {*}$rest
+expect {
+  "assword:" { send "$env(INFRAON_SSH_PASSWORD)\r"; exp_continue }
+  eof
+}
+catch wait r
+exit [lindex $r 3]

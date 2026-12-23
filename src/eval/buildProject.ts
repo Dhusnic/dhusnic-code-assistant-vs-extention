@@ -240,6 +240,8 @@ export async function runBuild(opts: BuildOptions, llm: LlmFn): Promise<BuildRep
       agentTypes: () => BUILTIN_AGENT_TYPES,
       spawn: sub ? undefined : (req) => mgr.spawn(sid, aid, req),
       sendToAgent: sub ? undefined : (to, message) => mgr.message(sid, to, message),
+      fileGuard: mgr.fileGuardFor(sid, aid),
+      agentControl: sub ? undefined : mgr.controlFor(sid),
       root: (spec.role === 'sub' && spec.root) || workDir,
       llm,
       getConfig: (o) => ({ ...opts.llmConfig, model: o.model || opts.llmConfig.model }),

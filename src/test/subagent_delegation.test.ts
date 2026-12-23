@@ -5,7 +5,8 @@ import * as path from 'path';
 import { Agent, TASK_TOOL, buildSystemPrompt } from '../core/agent';
 import { ChatMessage, LlmFn, StreamResult } from '../core/llm';
 import { createFsTools } from '../core/fstools';
-import { call, recordingUi, text, tmpDir } from './helpers';
+import { call, fakeLlm, recordingUi, text, tmpDir } from './helpers';
+import { asksForDelegation } from '../core/toolGroups';
 
 type Step = StreamResult | ((msgs: ChatMessage[], tools: string[]) => StreamResult | Promise<StreamResult>);
 
@@ -35,8 +36,11 @@ const task = (description: string, prompt: string, id = `t_${description}`) => c
 test('task tool is offered to the parent, never to a sub-agent; sub-agent is read-only', async () => {
   const r = routed([task('look', 'find things'), text('parent done')], [text('report')]);
   await agentFor(await tmpDir(), r.fn).send('go', OPTS, recordingUi());
-  const parent = r.seen.find((s) => s.who === 'parent')!;
+  const parents = r.seen.filter((s) => s.who === 'parent');
   const child = r.seen.find((s) => s.who === 'child')!;
+  // Deferred until used (toolGroups.ts): listed under load_tools first, sent once the parent has called it.
+  assert.ok(!parents[0].tools.includes(TASK_TOOL) && parents[0].tools.includes('load_tools'));
+  const parent = parents[parents.length - 1];
   assert.ok(parent.tools.includes(TASK_TOOL) && parent.tools.includes('write_file'));
   assert.ok(!child.tools.includes(TASK_TOOL), 'no nested delegation');
   for (const forbidden of ['write_file', 'edit_file', 'run_command']) { assert.ok(!child.tools.includes(forbidden), forbidden); }
@@ -155,4 +159,58 @@ test('plan mode may delegate research (task is a meta tool)', async () => {
 test('system prompt marks sub-agents only when asked', () => {
   assert.match(buildSystemPrompt('auto', 'medium', '/w', '', undefined, true), /SUB-AGENT/);
   assert.doesNotMatch(buildSystemPrompt('auto', 'medium', '/w', ''), /SUB-AGENT/);
+});
+
+/* ---------------------------------------------- delegation is loaded when the request asks for it */
+
+test('asksForDelegation: sub-agent or parallel wording, or a numbered list of tasks; not plain requests', () => {
+  for (const t of ['use subagents for this', 'Run these in parallel', 'do them simultaneously', 'spawn 3 agents', '1. add a footer\n2. fix login\n3. write docs']) {
+    assert.ok(asksForDelegation(t), t);
+  }
+  for (const t of ['fix the login bug', 'rename foo to bar', 'explain how parallel arrays work in numpy', '1. add a footer\n2. fix login']) {
+    assert.ok(!asksForDelegation(t), t);
+  }
+});
+
+test('a request that asks for sub-agents gets the agent tool and the fan-out rules on the FIRST model call (deferral on)', async () => {
+  const seen: { tools: string[]; system: string }[] = [];
+  const llm: LlmFn = async (_c, msgs, tools) => {
+    seen.push({ tools: (tools ?? []).map((t: any) => t.function.name), system: String(msgs[0]?.content ?? '') });
+    return { content: 'ok', toolCalls: [] };
+  };
+  const mk = () => new Agent({
+    root: '/w', llm, getConfig: () => ({ baseUrl: '', apiKey: '', model: 'm', temperature: 0, allowSelfSigned: false }),
+    tools: () => createFsTools(), sendToAgent: async () => ({ ok: true, text: 'sent' }),
+  });
+  const opts = { mode: 'auto', effort: 'medium', model: 'm' } as any;
+  await mk().send('Use subagents to do these in parallel: update the docs, add tests', opts, recordingUi(true));
+  assert.ok(seen[0].tools.includes('agent'), 'agent tool is sent');
+  assert.match(seen[0].system, /one sub-agent per task/);
+
+  await mk().send('fix the typo in README', opts, recordingUi(true));
+  assert.ok(!seen[1].tools.includes('agent'), 'plain requests keep it deferred');
+  assert.ok(!/one sub-agent per task/.test(seen[1].system));
+});
+
+test('control tools need agentControl; a sub-agent may look but not stop; missing id is reported', async () => {
+  const root = await tmpDir();
+  const mk = (extra: object, steps: StreamResult[]) => new Agent({
+    root, llm: fakeLlm(steps).fn, getConfig: () => ({ baseUrl: '', apiKey: '', model: 'm', temperature: 0, allowSelfSigned: true }), tools: () => createFsTools(), ...extra,
+  });
+  const none = mk({}, [call('stop_agent', { agent_id: 'a2' }), text('done')]);
+  await none.send('stop it', OPTS, recordingUi());
+  assert.match(String(none.history.find((m) => m.role === 'tool')!.content), /ERROR: stop_agent is not available here/);
+
+  const control = { wait: async () => ({ ok: true, text: 'waited' }), list: () => 'a2 listed', report: (id: string) => ({ ok: true, text: `report ${id}` }), stop: (id: string) => ({ ok: true, text: `stopped ${id}` }) };
+  const ok = mk({ agentControl: control }, [call('list_agents', {}, 'k1'), call('agent_report', { agent_id: 'a2' }, 'k2'), call('agent_report', {}, 'k3'), text('done')]);
+  await ok.send('look', OPTS, recordingUi());
+  const out = ok.history.filter((m) => m.role === 'tool').map((m) => String(m.content));
+  assert.deepEqual(out, ['a2 listed', 'report a2', 'ERROR: "agent_id" is required.']);
+
+  // A sub-agent may look (and wait, message) but never stop another agent.
+  const sub = mk({ agentControl: control, subagent: true }, [call('list_agents', {}, 's1'), call('stop_agent', { agent_id: 'a2' }, 's2'), text('done')]);
+  await sub.send('x', OPTS, recordingUi());
+  const subOut = sub.history.filter((m) => m.role === 'tool').map((m) => String(m.content));
+  assert.equal(subOut[0], 'a2 listed');
+  assert.match(subOut[1], /stop_agent is not available here/);
 });

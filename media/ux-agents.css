@@ -1,0 +1,42 @@
+/* ux-agents: styles for agent lanes, the aggregate header and the status table (see ux-agents.js). All classes are .uxa-*. */
+.tool.agent-tool[data-uxa] { border-left: 3px solid var(--uxa-c, var(--vscode-charts-purple, #a855f7)); }
+.uxa-lane { padding: 6px 10px; border-top: 1px solid var(--vscode-panel-border); display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.uxa-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.uxa-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--vscode-descriptionForeground); }
+.uxa-lane[data-status="running"] .uxa-dot { background: var(--uxa-c, var(--vscode-charts-blue)); animation: uxa-pulse 1.2s ease-in-out infinite; }
+.uxa-lane[data-status="done"] .uxa-dot { background: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
+.uxa-lane[data-status="failed"] .uxa-dot { background: var(--vscode-errorForeground, var(--vscode-charts-red)); }
+.uxa-lane[data-status="cancelled"] .uxa-dot { background: var(--vscode-descriptionForeground); }
+.uxa-badge { flex: none; padding: 0 6px; border-radius: 8px; font-size: 10.5px; text-transform: uppercase; letter-spacing: .03em;
+  border: 1px solid var(--uxa-c, var(--vscode-panel-border)); color: var(--vscode-foreground); background: color-mix(in srgb, var(--uxa-c, transparent) 14%, transparent); }
+.uxa-name { font-weight: 600; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uxa-state, .uxa-time { flex: none; color: var(--vscode-descriptionForeground); font-variant-numeric: tabular-nums; }
+.uxa-view { flex: none; background: none; border: none; padding: 0 2px; cursor: pointer; color: var(--vscode-textLink-foreground); font: inherit; font-size: 11.5px; }
+.uxa-view:hover { text-decoration: underline; }
+.uxa-view:focus-visible, .uxa-table-wrap > summary:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+.uxa-step, .uxa-result { color: var(--vscode-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 17px; }
+.uxa-result { color: var(--vscode-foreground); }
+.uxa-lane[data-status="failed"] .uxa-result { color: var(--vscode-errorForeground); }
+.uxa-step[hidden], .uxa-result[hidden], .uxa-view[hidden], .uxa-agg[hidden], .uxa-table-wrap[hidden] { display: none; }
+/* Aggregate header over a run of parallel agents. */
+.uxa-agg { margin: 6px 0 4px; padding: 6px 10px; border: 1px solid var(--vscode-panel-border); border-radius: var(--radius, 6px); background: var(--vscode-editor-background); font-size: 12px; }
+.uxa-agg-top { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; }
+.uxa-agg-time { font-weight: 400; color: var(--vscode-descriptionForeground); font-variant-numeric: tabular-nums; }
+.uxa-bar { height: 3px; margin-top: 5px; border-radius: 2px; background: var(--vscode-panel-border); overflow: hidden; }
+.uxa-bar > span { display: block; height: 100%; width: 0; background: var(--vscode-charts-blue, var(--vscode-progressBar-background)); transition: width .3s ease; }
+.uxa-agg[data-state="done"] .uxa-bar > span { background: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
+.uxa-agg[data-state="failed"] .uxa-bar > span { background: var(--vscode-errorForeground, var(--vscode-charts-red)); }
+.uxa-table-wrap { margin-top: 6px; }
+.uxa-table-wrap > summary { cursor: pointer; color: var(--vscode-descriptionForeground); }
+.uxa-table { width: 100%; border-collapse: collapse; margin-top: 4px; }
+.uxa-table th { text-align: left; font-weight: 600; color: var(--vscode-descriptionForeground); }
+.uxa-table th, .uxa-table td { padding: 2px 6px; border-bottom: 1px solid var(--vscode-panel-border); }
+.uxa-td-name { border-left: 3px solid var(--uxa-c, transparent); }
+.uxa-td-t { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.uxa-st-done { color: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
+.uxa-st-failed { color: var(--vscode-errorForeground); }
+/* Completion notices for background agents. */
+.msg.notice .nrow[data-uxa] { border-left: 3px solid var(--uxa-c, transparent); padding-left: 8px; }
+.msg.notice .nrow[data-uxa="failed"] { color: var(--vscode-errorForeground); }
+@keyframes uxa-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .uxa-lane[data-status="running"] .uxa-dot { animation: none; } .uxa-bar > span { transition: none; } }

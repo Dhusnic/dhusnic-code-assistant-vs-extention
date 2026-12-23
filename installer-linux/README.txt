@@ -1,8 +1,8 @@
-INFRAON CODE ASSISTANT 0.37.0 - INSTALL OR UPDATE (Linux: Ubuntu, Debian, Mint, Fedora, RHEL,
+INFRAON CODE ASSISTANT 0.38.2 - INSTALL OR UPDATE (Linux: Ubuntu, Debian, Mint, Fedora, RHEL,
 Rocky, Alma, CentOS, openSUSE, Arch, Manjaro and others)
 
 First install
-1. Extract the zip (right-click -> Extract Here, or: unzip InfraonCodeAssistant-Linux-Installer-0.37.0.zip -d infraon).
+1. Extract the zip (right-click -> Extract Here, or: unzip InfraonCodeAssistant-Linux-Installer-0.37.1.zip -d infraon).
 2. Open a terminal in the extracted folder (right-click -> Open in Terminal) and run:
        bash install.sh
    (Or double-click  Install-InfraonAssistant.sh  if your file manager offers "Run as a Program".)
@@ -30,6 +30,17 @@ What the installer does
 - First install only: checks your key against the Infraon LLM gateway, then stores it in VS Code's
   encrypted storage. This needs a desktop keyring (GNOME Keyring or KWallet), which standard
   desktops already have.
+
+New in 0.38.2: the model picker's Auto entry sizes up each request and sends it to the model that fits it
+(fast for quick questions, strong for builds and hard bugs, standard for the rest), with failover when a
+model errors out and a different reviewer model for self-review. Attachments are handled by capability:
+images are OCR'd locally and a vision model is added when it can add something, and audio you attach is
+transcribed through the gateway. Sub-agents can now work as a team: they see each other, wait for work
+they depend on, read each other's reports and message each other, and file ownership stops two agents
+from editing the same file at once. No settings change.
+
+New in 0.37.1: every request is about 4k characters smaller (the system prompt and tool list leave out
+parts the request cannot use), so chats use fewer tokens. No settings change.
 
 New in 0.37.0: fewer tokens in long chats (about 5% less input by default; the optional
 clearOldToolResults setting saves about 21%), and shell commands you can copy, re-run and read in full
