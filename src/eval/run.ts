@@ -9,6 +9,7 @@
  *                   [--requirements on|off]   (infraonAssistant.requirementChecklist, requirements.ts; default off, as for users)
  *                   [--clear-old-results on|off]   (infraonAssistant.clearOldToolResults, compaction.ts; default off, as for users)
  *                   [--clear-finished on|off]   (infraonAssistant.clearFinishedRequests, compaction.ts; default off, as for users)
+ *                   [--model auto [--auto-models a,b,c]]   (Auto picks per task from the gateway's models, or only from the models listed)
  *
  * Environment (never prompted for):
  *   INFRAON_EVAL_BASE_URL          the gateway, e.g. https://llm.internal/v1
@@ -35,7 +36,8 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { streamChat } from '../core/llm';
+import { listModels, streamChat } from '../core/llm';
+import { AUTO_MODEL, AutoContext, isAutoModel } from '../core/autoModel';
 import { NON_STANDARD_FIELDS, resolveSampling, samplingBody } from '../core/sampling';
 import { Effort, isEffort } from '../core/policy';
 import { SELF_REVIEW_DEFAULT, SelfReviewSetting } from '../core/selfReview';
@@ -48,6 +50,8 @@ interface Args {
   tasks?: string; filter?: string; model?: string; effort: Effort; repeat: number; keep: boolean; history?: string;
   agents: AgentKind[]; cline?: string; clineThinking?: string; nativeSampling: boolean; diagnoseFirst?: 'auto' | 'off'; clearOldResults?: boolean; clearFinishedRequests?: boolean;
   selfReview: SelfReviewSetting;
+  /** With --model auto: the models Auto may choose from (default: every chat model the gateway lists). */
+  autoModels?: string[];
   requirements: boolean;
   gradeBeforeReview: boolean;
 }
@@ -65,6 +69,7 @@ export function parseArgs(argv: string[]): Args | string {
         case '--tasks': a.tasks = val(); break;
         case '--filter': a.filter = val(); new RegExp(a.filter); break;
         case '--model': a.model = val(); break;
+        case '--auto-models': a.autoModels = val().split(',').map((m) => m.trim()).filter(Boolean); break;
         case '--effort': { const e = val(); if (!isEffort(e)) { return `--effort must be low, medium, high or max (got ${e})`; } a.effort = e; break; }
         case '--repeat': { const n = Number(val()); if (!Number.isInteger(n) || n < 1) { return '--repeat must be a positive whole number'; } a.repeat = n; break; }
         case '--keep': a.keep = true; break;
@@ -148,6 +153,7 @@ async function main(): Promise<number> {
     const bin = args.cline ?? process.env.INFRAON_EVAL_CLINE ?? findCline();
     if (!bin) { console.log('Cline not found. Install it (npm install -g cline) or pass --cline <folder or launcher>.'); return 2; }
     try { clineLauncher(bin); } catch (e: any) { console.log(e.message); return 2; }
+    if (isAutoModel(model)) { console.log('--model auto runs this extension\'s agent only: Cline has no Auto.'); return 2; }
     const force = args.nativeSampling ? undefined : { temperature: sampling.temperature, ...samplingBody(sampling.sampling) };
     meter = await startMeter({ upstream: baseUrl, apiKey, allowSelfSigned, force, droppable: [...NON_STANDARD_FIELDS] });
     const home = path.join(outDir, `${stamp}-cline-home`);
@@ -159,6 +165,15 @@ async function main(): Promise<number> {
     ? { baseUrl: meter.url, apiKey: meter.agentKey, model, ...sampling, allowSelfSigned: false }
     : { baseUrl, apiKey, model, ...sampling, allowSelfSigned };
 
+  // Auto: the models it may choose from. Pass --auto-models to compare it with exactly the single models you ran.
+  let auto: AutoContext | undefined;
+  if (isAutoModel(model)) {
+    const listed = args.autoModels?.length ? args.autoModels : await listModels({ ...llmConfig, model: AUTO_MODEL }).catch((e) => { console.log(`Could not list the gateway's models: ${e.message ?? e}`); return [] as string[]; });
+    if (!listed.length) { console.log('Auto has no models to choose from. Pass --auto-models a,b,c.'); return 2; }
+    auto = { available: listed, base: listed[0] };
+    console.log(`Auto chooses from: ${listed.join(', ')}`);
+  }
+
   const file = path.join(outDir, `${stamp}.json`);
   const startedAt = new Date().toISOString();
   const savePartial = (runs: RunResult[]) => {
@@ -169,7 +184,7 @@ async function main(): Promise<number> {
   try {
     report = await runEval({
       tasks, effort: args.effort, repeat: args.repeat, keep: args.keep, logDir, print: (l) => console.log(l),
-      llmConfig, agents: args.agents, meter, cline, diagnoseFirst: args.diagnoseFirst, selfReview: args.selfReview, requirements: args.requirements,
+      llmConfig, auto, agents: args.agents, meter, cline, diagnoseFirst: args.diagnoseFirst, selfReview: args.selfReview, requirements: args.requirements,
       clearOldResults: args.clearOldResults, clearFinishedRequests: args.clearFinishedRequests, gradeBeforeReview: args.gradeBeforeReview,
       onRun: (_r, runs) => savePartial(runs),
     }, { llm: streamChat });

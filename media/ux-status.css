@@ -1,0 +1,80 @@
+/* ux-status styles: header pill/meter/menu, approval polish, placeholder, density + font-size variables.
+ * Only --vscode-* colours; forced-colors and high-contrast fall back to borders; motion is dropped when reduced.
+ * Other modules may use --uxs-gap, --uxs-pad-y, --uxs-row-h, --uxs-line and --uxs-font-size. */
+body { --uxs-gap: 12px; --uxs-pad-y: 4px; --uxs-row-h: 28px; --uxs-line: 1.5; }
+body.uxs-density-compact { --uxs-gap: 6px; --uxs-pad-y: 2px; --uxs-row-h: 22px; --uxs-line: 1.35; }
+body.uxs-density-comfortable { --uxs-gap: 12px; --uxs-pad-y: 4px; --uxs-row-h: 28px; --uxs-line: 1.5; }
+body.uxs-density-spacious { --uxs-gap: 18px; --uxs-pad-y: 7px; --uxs-row-h: 34px; --uxs-line: 1.65; }
+body.session #log .msg { margin-block: var(--uxs-gap); line-height: var(--uxs-line); }
+body.session #log details.tool > summary { padding-block: var(--uxs-pad-y); min-height: var(--uxs-row-h); box-sizing: border-box; }
+body.uxs-font #log, body.uxs-font #composer textarea { font-size: var(--uxs-font-size); }
+
+.uxs-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* header pill */
+.uxs-pill { display: inline-flex; align-items: center; gap: 5px; flex: none; padding: 1px 8px; border-radius: 999px; font-size: 11px; line-height: 18px; border: 1px solid var(--vscode-panel-border); color: var(--vscode-descriptionForeground); background: transparent; white-space: nowrap; }
+.uxs-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+.uxs-st-working { color: var(--vscode-charts-blue, #3794ff); border-color: currentColor; }
+.uxs-st-working .uxs-dot { animation: uxs-pulse 1.2s ease-in-out infinite; }
+.uxs-st-error { color: var(--vscode-errorForeground); border-color: currentColor; }
+.uxs-st-approval { color: var(--vscode-editorWarning-foreground, #cca700); border-color: currentColor; font-weight: 700; padding: 2px 10px; background: var(--vscode-inputValidation-warningBackground, rgba(204, 167, 0, .15)); box-shadow: 0 0 0 1px currentColor; }
+.uxs-st-approval .uxs-dot { animation: uxs-pulse .8s ease-in-out infinite; }
+@keyframes uxs-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.7); } }
+
+/* token / time meter */
+.uxs-meter { flex: none; font-size: 11px; color: var(--vscode-descriptionForeground); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.uxs-meter[hidden] { display: none; }
+.uxs-of, .uxs-sep { opacity: .6; }
+.uxs-sep { margin: 0 4px; }
+@media (max-width: 420px) { .uxs-meter .uxs-of, .uxs-pill-text { display: none; } .uxs-st-approval .uxs-pill-text { display: inline; } }
+
+/* settings menu */
+.uxs-menu-btn { font-size: 11px; font-weight: 600; }
+.uxs-menu { min-width: 190px; }
+.uxs-mh { padding: 3px 8px; font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; opacity: .65; }
+.uxs-mi { display: flex; align-items: center; gap: 6px; width: 100%; box-sizing: border-box; padding: 5px 8px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.uxs-mi:hover, .uxs-mi:focus-visible { background: var(--vscode-menu-selectionBackground, var(--vscode-list-hoverBackground)); color: var(--vscode-menu-selectionForeground, inherit); outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.uxs-chk { width: 10px; text-align: center; font-size: 8px; }
+.uxs-font-row { display: flex; align-items: center; gap: 4px; padding: 0 4px 4px; }
+.uxs-font-row .uxs-mi { width: auto; justify-content: center; }
+.uxs-font-val { flex: 1; text-align: center; font-size: 11px; opacity: .8; }
+
+/* approval cards */
+.approve.uxs-approve { border-width: 2px; border-left-width: 5px; box-shadow: 0 0 0 1px var(--vscode-editorWarning-foreground, #cca700) inset; }
+.approve.uxs-approve .q { font-size: 1.05em; }
+.approve.uxs-approve.done { box-shadow: none; border-width: 1px; }
+.approve.uxs-approve.done .uxs-risk { display: none; }
+.uxs-risk { display: flex; align-items: center; gap: 6px; font-size: 11.5px; margin: -2px 0 6px; color: var(--vscode-descriptionForeground); }
+.uxs-risk-ico { width: 8px; height: 8px; border-radius: 2px; flex: none; background: currentColor; }
+.uxs-risk-read { border-left-color: var(--vscode-testing-iconPassed, #73c991); } .uxs-risk-read .uxs-risk { color: var(--vscode-testing-iconPassed, #73c991); }
+.uxs-risk-write { border-left-color: var(--vscode-editorWarning-foreground, #cca700); } .uxs-risk-write .uxs-risk { color: var(--vscode-editorWarning-foreground, #cca700); }
+.uxs-risk-exec { border-left-color: var(--vscode-errorForeground); } .uxs-risk-exec .uxs-risk { color: var(--vscode-errorForeground); }
+.uxs-risk-plan { border-left-color: var(--vscode-charts-blue, #3794ff); } .uxs-risk-plan .uxs-risk { color: var(--vscode-charts-blue, #3794ff); }
+.uxs-approve .actions .btn { padding: 5px 14px; font-weight: 600; min-height: 28px; }
+.uxs-approve .actions .btn:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 2px; }
+.uxs-approve .actions .btn.uxs-btn-deny { background: transparent; color: var(--vscode-foreground); border: 1px solid var(--vscode-panel-border); font-weight: 500; }
+.uxs-approve .actions .btn.uxs-btn-deny:hover { border-color: var(--vscode-errorForeground); color: var(--vscode-errorForeground); }
+.uxs-approve .actions .btn.uxs-btn-allow-all { font-weight: 500; }
+
+/* placeholder: thinking skeleton / empty state */
+.uxs-ph { display: flex; align-items: center; gap: 10px; padding: 8px 14px; color: var(--vscode-descriptionForeground); font-size: 12px; }
+.uxs-ph[hidden] { display: none; }
+.uxs-ph[data-mode="empty"] { flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 32px 20px; gap: 6px; }
+.uxs-ph-title { font-size: 14px; color: var(--vscode-foreground); font-weight: 600; }
+.uxs-skel { display: inline-flex; gap: 4px; }
+.uxs-skel i { width: 28px; height: 6px; border-radius: 3px; background: var(--vscode-panel-border); animation: uxs-shimmer 1.4s ease-in-out infinite; }
+.uxs-skel i:nth-child(2) { animation-delay: .2s; width: 40px; } .uxs-skel i:nth-child(3) { animation-delay: .4s; width: 20px; }
+@keyframes uxs-shimmer { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+
+/* accessibility fallbacks */
+body.uxs-reduced-motion .uxs-dot, body.uxs-reduced-motion .uxs-skel i { animation: none; }
+body.uxs-reduced-motion #log { scroll-behavior: auto; }
+@media (prefers-reduced-motion: reduce) { .uxs-dot, .uxs-skel i { animation: none !important; } #log { scroll-behavior: auto; } }
+@media (forced-colors: active) {
+  .uxs-pill, .uxs-menu, .uxs-approve { border: 1px solid CanvasText; forced-color-adjust: auto; }
+  .uxs-st-approval { background: Canvas; border-width: 2px; text-decoration: underline; }
+  .uxs-dot, .uxs-risk-ico { background: CanvasText; }
+}
+body.vscode-high-contrast .uxs-pill, body.vscode-high-contrast .uxs-menu { border-color: var(--vscode-contrastBorder, currentColor); }
+body.vscode-high-contrast .uxs-st-approval { text-decoration: underline; border-width: 2px; }
+body.vscode-high-contrast .approve.uxs-approve { border-color: var(--vscode-contrastActiveBorder, var(--vscode-focusBorder)); }

@@ -221,7 +221,7 @@ export const CLEAR_TRIGGER_TOKENS = 60_000;
 /** The newest tool results kept whole when clearing. */
 export const CLEAR_KEEP_RESULTS = 20;
 /** Results of these tools are never cleared: they are small and carry decisions, not data. */
-const NEVER_CLEAR = new Set(['todo_write', 'ask_user_question', 'record_diagnosis', 'agent', 'send_message', 'submit_plan', 'load_tools']);
+const NEVER_CLEAR = new Set(['todo_write', 'ask_user_question', 'record_diagnosis', 'agent', 'send_message', 'list_agents', 'agent_report', 'stop_agent', 'wait_for_agents', 'team_notes', 'merge_agent', 'submit_plan', 'load_tools']);
 const CLEARED_PREFIX = '[old ';
 const CLEARED_MARK = ' result cleared to save context';
 

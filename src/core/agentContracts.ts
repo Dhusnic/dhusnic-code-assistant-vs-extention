@@ -65,7 +65,7 @@ export interface AgentUi {
 export interface RunOptions { mode: Mode; effort: Effort; model: string }
 
 /** A message the user sent while the agent was busy; delivered with the agent's next model call. */
-export interface QueuedInput { text: string; display: string; files?: string[]; thumbs?: string[] }
+export interface QueuedInput { text: string; display: string; files?: string[]; thumbs?: string[]; /** From another agent, not the user. */ agent?: boolean }
 
 export interface ToolRequest { tool: string; kind: ToolKind; args: any; root: string; mode: Mode }
 export interface GuardDecision { effect?: 'allow' | 'ask' | 'deny'; reason?: string }
@@ -88,6 +88,12 @@ export interface AgentDeps {
   root: string;
   llm: LlmFn;
   getConfig: (opts: RunOptions) => Promise<LlmConfig> | LlmConfig;
+  /** What the Auto model chooses from: listed models, the user's usual one, pinned tiers, learned stats (autoModel.ts). */
+  autoModel?: () => import('./autoModel').AutoContext;
+  /** An Auto turn ended: how the model did, so later choices learn from it. */
+  autoOutcome?: (model: string, ok: boolean, ms: number) => void;
+  /** A model errored during an Auto turn: skip it for a while. */
+  autoFailed?: (model: string) => void;
   tools: () => Tool[];
   /** Defer rarely used tool groups until the model loads them (toolGroups.ts). Missing: on. */
   deferTools?: () => boolean;
@@ -137,6 +143,10 @@ export interface AgentDeps {
   planFirst?: () => PlanFirstSetting;
   /** infraonAssistant.diagnoseFirst: on a bug fix, lock source edits until the root cause is proven (diagnosis.ts). Missing = off. */
   diagnoseFirst?: () => DiagnoseFirstSetting;
+  /** Called before an edit tool changes `absPath`: a refusal when another agent owns it (teamState.ts), else undefined. */
+  fileGuard?: (absPath: string) => string | undefined;
+  /** Looks at and stops the sub-agents of this conversation (list_agents, agent_report, stop_agent tools). */
+  agentControl?: AgentControl;
   /** A file's content before `turn` changed it (its checkpoint backup); undefined when the turn did not capture it. */
   original?: (turn: number, absPath: string) => Promise<{ existed: boolean; data?: Buffer } | undefined>;
   /** Repo map section for the system prompt (repoMap.ts), fetched once per turn; '' when off or not built yet. */
@@ -150,6 +160,27 @@ export interface SpawnRequest {
   settings: RunOptions; signal: AbortSignal;
   /** The parent's conversation so far (used by the "fork" type). */
   history: ChatMessage[];
+}
+export interface AgentControl {
+  /** A readable table of the conversation's sub-agents. */
+  list(): string;
+  /** One agent's state, or its final report once it has finished. */
+  report(id: string): SpawnResult;
+  /** Stops one agent; its context is kept. */
+  stop(id: string): SpawnResult;
+  /**
+   * Waits until the named agents have finished (all of them, or the first with `any`), the timeout passes or the
+   * caller is cancelled; resolves to their reports. Refuses a wait that could never end (itself, an ancestor, a cycle).
+   */
+  wait(ids: string[], opts: { timeoutMs: number; any: boolean }, signal: AbortSignal): Promise<SpawnResult>;
+  /** Reserves files or folders (a trailing "/" = a folder) for the caller, or gives them back (`release`; none named = all). */
+  claim(paths: string[], release: boolean): string;
+  /** The shared notebook: read it, or add a note. */
+  notes(action: 'read' | 'add', title?: string, text?: string): string;
+  /** The caller's own one-line status (and percentage) shown in list_agents and the panel. */
+  progress(status: string, percent?: number): string;
+  /** Merges a finished worktree agent's branch into the user's branch (the host runs git; the caller has asked the user). */
+  merge(id: string): Promise<SpawnResult>;
 }
 export interface SpawnResult {
   ok: boolean; text: string; agentId?: string;

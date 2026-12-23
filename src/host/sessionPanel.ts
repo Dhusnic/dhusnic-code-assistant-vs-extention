@@ -7,6 +7,8 @@ import { buildSessionHtml } from '../core/html';
 import { AgentSnapshot, summarizeSession } from '../core/handoff';
 import { expandMentions } from '../core/mentions';
 import { ocrImage } from '../core/ocr';
+import { planAudio, planImage } from '../core/modelCaps';
+import { audioBlock, transcribeAudio, validateAudio } from '../core/transcribe';
 import { clampMode } from '../core/centralPolicy';
 import { EFFORT_INFO, MODES, MODE_INFO, Mode, isEffort, isMode } from '../core/policy';
 import { UiEvent } from '../core/runtime';
@@ -29,6 +31,9 @@ export async function openLink(raw: unknown): Promise<boolean> {
   if (!/^(https?:\/\/|mailto:)/i.test(url) || url.length > 8000) { return false; }
   try { return await vscode.env.openExternal(vscode.Uri.parse(url, true)); } catch { return false; }
 }
+
+/** Add-on UI modules in media/ (ux-<name>.css + .js). Each decorates the log DOM on its own; see the header of each file. */
+const UX_MODULES = ['ux-prompt', 'ux-steps', 'ux-agents', 'ux-answer', 'ux-nav', 'ux-status'];
 
 export class SessionPanel {
   focused: string;
@@ -66,6 +71,7 @@ export class SessionPanel {
       nonce: randomBytes(16).toString('hex'), cspSource: w.cspSource,
       logoSvg: await fs.readFile(vscode.Uri.joinPath(this.hub.media, 'logo.svg').fsPath, 'utf8'),
       cssUri: u('chat.css'), jsUri: u('session.js'), mdUri: u('md.js'), mermaidUri: u('vendor/mermaid.min.js'), probeUri: u('probe.js'),
+      extraCss: UX_MODULES.map((n) => u(`${n}.css`)), extraJs: UX_MODULES.map((n) => u(`${n}.js`)),
     });
   }
 
@@ -166,7 +172,7 @@ export class SessionPanel {
         if (!this.hub.models.length) { void this.hub.checkHealth().then(() => this.post({ type: 'state', state: this.uiState() })); }
         break;
       }
-      case 'send': await this.handleSend(String(m.text ?? ''), m.images); break;
+      case 'send': await this.handleSend(String(m.text ?? ''), m.images, m.audio); break;
       case 'stop': mgr.stop(this.sid, this.focused); break;
       case 'unqueue': {
         const item = mgr.unqueue(this.sid, this.focused, String(m.id));
@@ -425,14 +431,16 @@ Look at the code first if that helps make the steps concrete. If anything import
     };
   }
 
-  private async handleSend(text: string, images: unknown): Promise<void> {
+  private async handleSend(text: string, images: unknown, audio?: unknown): Promise<void> {
     if (this.focused !== this.mainId) {
       this.info('Sub-agents are steered by the main conversation. Go back to Main to send a message (the main agent can use send_message to instruct this agent).', true);
       return;
     }
     const imgs = validateImages(images);
     if (imgs.errors.length) { this.info(`Some images were skipped: ${imgs.errors.join('; ')}`, true); }
-    if (!imgs.ok.length) {
+    const aud = validateAudio(audio);
+    if (aud.errors.length) { this.info(`Some audio files were skipped: ${aud.errors.join('; ')}`, true); }
+    if (!imgs.ok.length && !aud.ok.length) {
       const slash = parseSlash(text);
       const skill = slash && !slash.known ? findSkill(this.hub.skills, slash.name) : undefined;
       if (slash && skill) {
@@ -447,7 +455,7 @@ Look at the code first if that helps make the steps concrete. If anything import
       }
       if (slash) { await runSlash(slash, this.slashApi()); return; }
     }
-    if (!text.trim() && !imgs.ok.length) { return; }
+    if (!text.trim() && !imgs.ok.length && !aud.ok.length) { return; }
     const exp = await expandMentions(text, this.hub.root);
     if (exp.missing.length) { this.info(`Could not attach: ${exp.missing.join(', ')}`); }
     // The agent sees attached files in full, so it may edit them without reading them again first.
@@ -462,12 +470,46 @@ Look at the code first if that helps make the steps concrete. If anything import
       const env = (await Promise.all(inline.map((s) => this.hub.skillEnvironment(s).catch(() => '')))).join('');
       prompt = `${inlineSkillPrompt(text, inline, exp.text.startsWith(text) ? exp.text.slice(text.length) : '')}${env}`;
     }
-    if (imgs.ok.length) {
-      this.info(`Reading text from ${imgs.ok.length} screenshot${imgs.ok.length > 1 ? 's' : ''} (local OCR)…`);
-      prompt += screenshotBlock(await this.ocrAll(imgs.ok));
+    if (imgs.ok.length) { prompt += await this.readImages(imgs.ok, text); }
+    if (aud.ok.length) { prompt += await this.hearAudio(aud.ok); }
+    const display = text.trim() || (aud.ok.length && !imgs.ok.length ? '(audio)' : '(screenshot)');
+    await this.dispatch(prompt || display, display, [...exp.files, ...imgs.ok.map((i) => `🖼 ${i.name}`), ...aud.ok.map((a) => `🎧 ${a.name}`)], imgs.ok.map((i) => i.thumb).filter((t): t is string => !!t));
+  }
+
+  /**
+   * Images, decided per image (modelCaps.ts): OCR always runs locally (exact text, free); a vision model describes the
+   * image too when the request is about looks, or OCR found little. Says what it did and why, so nothing is silent.
+   */
+  private async readImages(images: ImageInput[], request: string): Promise<string> {
+    this.info(`Reading text from ${images.length} image${images.length > 1 ? 's' : ''} (local OCR)…`);
+    const ocr = await this.ocrAll(images);
+    let out = screenshotBlock(ocr);
+    const hasVision = !!this.hub.web.visionModel();
+    const described: string[] = [];
+    for (let i = 0; i < images.length; i++) {
+      const chars = ocr[i].error ? -1 : (ocr[i].text?.trim().length ?? 0);
+      const plan = planImage(request, chars, hasVision);
+      if (i === 0) { this.info(`Auto: ${images.length > 1 ? 'images' : 'image'}: ${plan.reason}.`); }
+      if (!plan.vision) { continue; }
+      try {
+        const answer = await this.hub.web.describeImage(images[i].dataUrl, request.trim() ? `The user asks: ${request.trim().slice(0, 1500)}\n\nDescribe what in this image matters for that request: layout, UI elements, colours, charts, diagrams and any text.` : 'Describe this image in detail: layout, UI elements, colours, charts, diagrams and any text.', new AbortController().signal);
+        if (answer.trim()) { described.push(`<image-description name="${images[i].name.replace(/"/g, "'")}">\n${answer.trim()}\n</image-description>`); }
+      } catch (e: any) { this.info(`The vision model could not read ${images[i].name} (${e.message ?? e}); using the OCR text only.`); }
     }
-    const display = text.trim() || '(screenshot)';
-    await this.dispatch(prompt || display, display, [...exp.files, ...imgs.ok.map((i) => `🖼 ${i.name}`)], imgs.ok.map((i) => i.thumb).filter((t): t is string => !!t));
+    if (described.length) { out += `\n\nA vision model described the image${described.length > 1 ? 's' : ''} (the picture itself is not visible to you; rely on this description and the OCR text):\n${described.join('\n')}`; }
+    return out;
+  }
+
+  /** Audio: transcribed by the best speech-to-text model the gateway lists; with none, the user and the agent are told. */
+  private async hearAudio(files: Array<{ name: string; mime: string; dataUrl: string }>): Promise<string> {
+    const plan = planAudio(this.hub.models);
+    this.info(`Auto: audio: ${plan.reason}.`, !plan.model);
+    const results = await Promise.all(files.map(async (f) => {
+      if (!plan.model) { return { name: f.name, error: 'no speech-to-text model on the gateway' }; }
+      try { return { name: f.name, text: await transcribeAudio(await this.hub.llmConfig(plan.model, false), plan.model, f, new AbortController().signal) }; }
+      catch (e: any) { return { name: f.name, error: e.message ?? String(e) }; }
+    }));
+    return audioBlock(results);
   }
 
   private async ocrAll(images: ImageInput[]): Promise<OcrOutcome[]> {

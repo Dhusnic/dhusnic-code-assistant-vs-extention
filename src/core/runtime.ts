@@ -1,5 +1,5 @@
 import { randomBytes } from 'crypto';
-import { Agent, AgentUi, SpawnRequest, SpawnResult } from './agent';
+import { Agent, AgentControl, AgentUi, SpawnRequest, SpawnResult } from './agent';
 import { AgentType, BUILTIN_AGENT_TYPES, DEFAULT_AGENT_TYPE, findAgentType } from './agentTypes';
 import { ChatMessage, ToolCallProgress } from './llm';
 import { diffText } from './diff';
@@ -8,11 +8,16 @@ import { historyToUi, titleFrom } from './sessions';
 import { AgentRecord, Bookmark, SCHEMA_VERSION, SessionMeta, SessionStore2, StoredStatus, repairTurnStarts, summaryOf } from './store';
 import { ApprovalPreview } from './tool';
 import { Answers, UserQuestion, sanitizeAnswers, summarizeAnswers } from './questions';
+import { TeamState } from './teamState';
 import { TodoItem, attachAction, finishAction, mergeTodos } from './todos';
 
 /**
  * Runs many sessions, each with many agents, concurrently. Every agent keeps a transcript log of UI events so
  * the chat view can switch between agents at any time (even mid-run) and replay exactly what happened.
+ *
+ * Agents of one session also work with each other: wait_for_agents (a waiting agent gives up its concurrency slot;
+ * waits that could never end are refused), messages that reach a busy agent at its next step, per-run token and time
+ * limits for sub-agents, and the session's TeamState (file ownership, notebook; teamState.ts).
  *
  * The activity line says what an agent is doing. Until the first byte of a model reply arrives it reads "Waiting for
  * the model…", and after WAIT_NOTICE_MS of silence it counts the seconds, so a stuck gateway is not mistaken for a
@@ -33,6 +38,8 @@ export interface AgentView {
   contextUsed: number; contextLimit: number; error?: string; subtasks: SubtaskView[];
   role: 'main' | 'sub'; parentId?: string; type?: string; description?: string; background?: boolean;
   outcome?: 'completed' | 'failed' | 'cancelled'; resultPreview?: string;
+  /** The agent's own status line and percentage (report_progress). */
+  progress?: { text: string; percent?: number };
   /** The user stopped this agent's latest run. */
   cancelled?: boolean;
   /** Tokens this agent has consumed across all its runs (prompt + completion). */
@@ -47,7 +54,7 @@ export type AgentSpec = { role: 'main' } | { role: 'sub'; type: AgentType; root?
 export interface AgentWorktreeRef { path: string; branch: string; base: string }
 export interface InboxItem { id: string; description: string; outcome?: string; text: string }
 /** A user message waiting for a busy agent's next step. */
-export interface QueuedMessage { id: string; prompt: string; display: string; files: string[]; thumbs: string[] }
+export interface QueuedMessage { id: string; prompt: string; display: string; files: string[]; thumbs: string[]; /** From another agent, not the user. */ agent?: boolean }
 export interface SessionView { id: string; title: string; createdAt: number; updatedAt: number; agents: AgentView[] }
 
 export class AgentRuntime {
@@ -87,13 +94,31 @@ export class AgentRuntime {
   tokens = 0;
   /** Wall time of finished runs. */
   runMs = 0;
+  /** Whether this agent holds one of the concurrency slots (a waiting agent gives its slot up). */
+  holdsSlot = false;
+  /** Callbacks of agents waiting for this one (wait_for_agents); called when its run ends. */
+  finishWaiters: Array<() => void> = [];
+  /** The agents this one is waiting for now (to refuse a wait that would never end). */
+  waitingOn = new Set<string>();
+  /** The agent's own one-line status (report_progress); cleared when a new run starts. */
+  progress?: { text: string; percent?: number; at: number };
+  /** Tokens and time spent waiting for other agents in the current run (waiting does not count against the time limit). */
+  runTokens = 0;
+  waitedMs = 0;
+  /** When the current wait for other agents began (its time is not counted against the time limit). */
+  waitingSince?: number;
+  /** Why the manager stopped this agent's run: it went over a limit. */
+  budgetHit?: string;
+  limitTimer?: NodeJS.Timeout;
+  /** A wait already handed the parent this agent's report, so no notification repeats it. */
+  consumedByParent = false;
 
   constructor(
     readonly sessionId: string, readonly id: string, public name: string,
     public settings: AgentSettings, readonly agent: Agent,
     readonly createdAt = Date.now(), public updatedAt = Date.now(),
   ) {
-    agent.pendingInput = () => this.userQueue.splice(0).map((q) => ({ text: q.prompt, display: q.display, files: q.files, thumbs: q.thumbs }));
+    agent.pendingInput = () => this.userQueue.splice(0).map((q) => ({ text: q.prompt, display: q.display, files: q.files, thumbs: q.thumbs, ...(q.agent ? { agent: true } : {}) }));
     // A running turn follows the mode the user selects now, not a copy taken when the turn started.
     agent.liveMode = () => this.settings.mode;
   }
@@ -119,6 +144,7 @@ export class AgentRuntime {
       contextUsed: this.usage.used, contextLimit: this.usage.limit, error: this.error, subtasks: [...this.subtasks.values()],
       role: this.role, parentId: this.parentId, type: this.type, description: this.description, background: this.background,
       outcome: this.outcome, resultPreview: this.result?.slice(0, 240), cancelled: this.cancelled,
+      ...(this.progress ? { progress: { text: this.progress.text, ...(this.progress.percent !== undefined ? { percent: this.progress.percent } : {}) } } : {}),
       tokens: this.tokens, runMs: this.runMs,
     };
   }
@@ -131,6 +157,8 @@ export class SessionRuntime {
   private reserved = new Set<string>();
   /** The workspace (repo) this session belongs to; saved in its meta so other windows do not list it. */
   workspace?: string;
+  /** What this session's agents share while they work: file ownership and the notebook (teamState.ts). */
+  readonly team = new TeamState();
   constructor(readonly id: string, public title: string, readonly createdAt = Date.now(), public updatedAt = Date.now()) {}
 
   reserveAgentId(): string { const id = this.nextAgentId(); this.reserved.add(id); return id; }
@@ -169,6 +197,10 @@ export interface ManagerDeps {
   describeTool?(name: string, args: any): string;
   /** Gives an editing sub-agent its own worktree; undefined means it works in the main workspace. */
   prepareWorktree?(sessionId: string, agentId: string, type: AgentType): Promise<AgentWorktreeRef | undefined>;
+  /** Merges a finished agent's worktree branch into the user's branch and removes the worktree (git; the host runs it). */
+  mergeWorktree?(sessionId: string, agentId: string): Promise<{ ok: boolean; text: string }>;
+  /** Per-run limits for each sub-agent; 0 = no limit. A sub-agent over a limit is stopped and its parent told. */
+  agentLimits?(): { tokens: number; minutes: number };
   /** The model sub-agents use when their type does not name one. */
   subagentModel?(selected: string): string;
   newSessionId?(): string;
@@ -390,6 +422,7 @@ export class SessionManager {
     const turn = rt.agent.turnCount;
     rt.error = undefined;
     rt.cancelled = false;
+    rt.budgetHit = undefined;
     // Marked busy synchronously so a second send in the same tick (e.g. a double click) is refused.
     this.setStatus(rt, 'queued', 'Starting…');
     this.emit(rt, { type: 'userMsg', text: display, turn, at: Date.now(), files: opts.files ?? [], ...(opts.thumbs?.length ? { thumbs: opts.thumbs } : {}), ...(opts.notification ? { notification: opts.notification } : {}) });
@@ -435,9 +468,15 @@ export class SessionManager {
       this.emit(rt, { type: 'rewound', turn, files: 0, note: 'Cancelled before it started.' });
       this.setStatus(rt, 'idle', 'Idle');
       this.emit(rt, { type: 'end' });
+      if (rt.role === 'sub') { this.settleSub(rt); this.fireWaiters(rt); }
       return;
     }
+    rt.holdsSlot = queued;
     rt.startedAt = Date.now();
+    rt.runTokens = 0;
+    rt.waitedMs = 0;
+    rt.progress = undefined;
+    if (rt.role === 'sub') { this.watchLimits(rt); }
     this.setStatus(rt, 'running', 'Thinking…');
     this.emit(rt, { type: 'start' });
     try {
@@ -449,8 +488,9 @@ export class SessionManager {
       this.setStatus(rt, 'error', `Error: ${rt.error}`);
     } finally {
       this.stopWaiting(rt);
-      if (queued) { this.release(); }
-      if (rt.role === 'sub') { this.settleSub(rt); }
+      if (rt.holdsSlot) { rt.holdsSlot = false; this.release(); }
+      if (rt.limitTimer) { clearInterval(rt.limitTimer); rt.limitTimer = undefined; }
+      if (rt.role === 'sub') { this.sessions.get(rt.sessionId)?.team.release(rt.id); this.settleSub(rt); this.fireWaiters(rt); }
       for (const [id, p] of rt.pending) { p.resolve(p.kind === 'approve' ? false : null); this.emit(rt, { type: 'approvalDone', id, label: 'cancelled' }); }
       rt.pending.clear();
       for (const t of rt.subtasks.values()) { if (!t.done) { t.done = true; t.ok = false; } }
@@ -460,6 +500,8 @@ export class SessionManager {
       await this.persist(rt);
       this.changed();
       if (rt.role === 'main') { setTimeout(() => { if (!this.drainQueue(rt)) { this.drainInbox(rt); } }, 0); }
+      // A message another agent sent after this sub-agent's last step starts it again.
+      else if (rt.userQueue.length) { setTimeout(() => this.drainQueue(rt), 0); }
     }
   }
 
@@ -469,7 +511,9 @@ export class SessionManager {
     const items = rt.userQueue.splice(0);
     this.emitQueue(rt);
     const prompt = items.length > 1 ? items.map((q) => q.prompt).join('\n\n') : items[0].prompt;
-    void this.send(rt.sessionId, rt.id, prompt, { display: items.map((q) => q.display).join('\n\n'), files: items.flatMap((q) => q.files), thumbs: items.flatMap((q) => q.thumbs) }).catch(() => undefined);
+    if (rt.role === 'sub') { rt.background = true; }
+    void this.send(rt.sessionId, rt.id, prompt, { display: items.map((q) => q.display).join('\n\n'), files: items.flatMap((q) => q.files), thumbs: items.flatMap((q) => q.thumbs) })
+      .catch(() => undefined).then(() => { if (rt.role === 'sub') { this.notifyParent(rt); } });
     return true;
   }
 
@@ -585,6 +629,7 @@ export class SessionManager {
       rt.log.push({ type: 'info', text: `Forked from ${parent.name}: started with a copy of its conversation; it continues independently.` });
     }
     s.agents.set(aid, rt);
+    s.team.label(aid, req.description);
     if (req.parentToolId) { parent.subtasks.delete(req.parentToolId); this.emit(parent, { type: 'agentLink', toolId: req.parentToolId, agentId: aid }); }
     this.changed();
     const run = this.send(sid, aid, req.prompt, { display: req.prompt, noQueue: !req.background });
@@ -610,18 +655,241 @@ export class SessionManager {
     });
   }
 
-  /** send_message: continue an existing sub-agent in the background; the parent is notified when it replies. */
-  async message(sid: string, to: string, text: string): Promise<SpawnResult> {
+  /** The agent a model named: by id, by task name, or "parent" / "main" relative to the sender. */
+  private resolveAgent(sid: string, ref: string, from?: AgentRuntime): AgentRuntime | undefined {
     const s = this.sessions.get(sid);
-    const rt = s?.agents.get(to);
-    if (!s || !rt || rt.role !== 'sub') {
-      const known = s ? [...s.agents.values()].filter((a) => a.role === 'sub').map((a) => `${a.id} (${a.description})`).join(', ') : '';
+    if (!s) { return undefined; }
+    const key = ref.trim().toLowerCase();
+    if (!key) { return undefined; }
+    if (key === 'parent') { return from?.parentId ? s.agents.get(from.parentId) : s.main(); }
+    if (key === 'main') { return s.main(); }
+    const all = [...s.agents.values()];
+    return all.find((a) => a.id.toLowerCase() === key) ?? all.find((a) => a.role === 'sub' && (a.description ?? a.name).toLowerCase() === key);
+  }
+
+  /**
+   * send_message. From the main agent: continues one of its sub-agents. From a sub-agent (`fromId`): reaches a peer or
+   * the agent above it. A busy target gets the message at its next step; an idle sub-agent is started again (in the
+   * background, its parent notified when it replies); an idle main agent starts a turn on it.
+   */
+  async message(sid: string, to: string, text: string, fromId?: string): Promise<SpawnResult> {
+    const s = this.sessions.get(sid);
+    const from = fromId ? s?.agents.get(fromId) : undefined;
+    if (s && to.trim().toLowerCase() === 'all') { return this.broadcast(sid, text, from); }
+    const rt = s ? this.resolveAgent(sid, to, from) : undefined;
+    const subsList = () => (s ? [...s.agents.values()].filter((a) => a.role === 'sub' && a.id !== fromId).map((a) => `${a.id} (${a.description})`).join(', ') : '');
+    if (!s || !rt || (rt.role !== 'sub' && !from)) {
+      const known = subsList();
       return { ok: false, text: `ERROR: no sub-agent "${to}" in this session.${known ? ` Known agents: ${known}.` : ''}` };
     }
-    if (rt.busy) { return { ok: false, text: `ERROR: agent ${to} is still working; you will be notified when it finishes.` }; }
+    if (from && rt.id === from.id) { return { ok: false, text: 'ERROR: you cannot send a message to yourself.' }; }
+    const body = from
+      ? `<agent-message from="${from.id}" name="${(from.description ?? from.name).replace(/"/g, "'")}">\n${text}\n</agent-message>\nThis message is from another agent of your team, not from the user. Use it as input; answer with send_message to "${from.id}" only if an answer is needed.`
+      : text;
+    const display = from ? `✉ ${from.description ?? from.name} (${from.id}): ${text}` : text;
+    if (rt.busy) {
+      rt.userQueue.push({ id: `q${++this.queuedSeq}`, prompt: body, display, files: [], thumbs: [], ...(from ? { agent: true } : {}) });
+      this.emitQueue(rt);
+      this.changed();
+      return { ok: true, agentId: rt.id, text: `Message queued for agent ${rt.id} ("${rt.description ?? rt.name}"); it receives it at its next step.` };
+    }
+    if (rt.role === 'main') {
+      void this.send(sid, rt.id, body, { display }).catch(() => undefined);
+      return { ok: true, agentId: rt.id, text: `Message sent to ${rt.id}; it was idle and continues with it.` };
+    }
     rt.background = true;
-    void this.send(sid, to, text).catch(() => undefined).then(() => this.notifyParent(rt));
-    return { ok: true, agentId: to, text: `Message sent to agent ${to} ("${rt.description}"). It continues in the background; you will be notified when it replies.` };
+    void this.send(sid, rt.id, body, { display }).catch(() => undefined).then(() => this.notifyParent(rt));
+    return { ok: true, agentId: rt.id, text: `Message sent to agent ${rt.id} ("${rt.description}"). It continues in the background; ${from ? 'its parent is' : 'you will be'} notified when it replies.` };
+  }
+
+  /** send_message to "all": every OTHER agent that is working right now (idle ones are not restarted for a broadcast). */
+  private async broadcast(sid: string, text: string, from?: AgentRuntime): Promise<SpawnResult> {
+    const s = this.sessions.get(sid)!;
+    const targets = [...s.agents.values()].filter((a) => a.id !== from?.id && a.busy && (a.role === 'sub' || !!from));
+    if (!targets.length) { return { ok: true, text: 'No other agent is working right now, so nobody received it. Use the notebook (team_notes) for facts that later agents will need.' }; }
+    const sent: string[] = [];
+    for (const t of targets) { const r = await this.message(sid, t.id, text, from?.id); if (r.ok) { sent.push(t.id); } }
+    return { ok: sent.length > 0, text: `Delivered to ${sent.join(', ')} (they get it at their next step).` };
+  }
+
+  /** Wakes the agents waiting for this one (wait_for_agents) now that its run has ended. */
+  private fireWaiters(rt: AgentRuntime): void {
+    for (const f of rt.finishWaiters.splice(0)) { f(); }
+  }
+
+  /** Edit guard for one agent (agentContracts.ts fileGuard): refuses files another running agent owns. */
+  fileGuardFor(sid: string, aid: string): (abs: string) => string | undefined {
+    return (abs) => {
+      const s = this.sessions.get(sid);
+      const rt = s?.agents.get(aid);
+      return s && rt ? s.team.check({ id: aid, role: rt.role }, abs) : undefined;
+    };
+  }
+
+  /** The model's view of this session's sub-agents (list_agents, agent_report, stop_agent). */
+  controlFor(sid: string, selfId?: string): AgentControl {
+    const subs = () => [...(this.sessions.get(sid)?.agents.values() ?? [])].filter((a) => a.role === 'sub' && a.id !== selfId);
+    const find = (id: string): AgentRuntime | undefined => subs().find((a) => a.id === id);
+    const unknown = (id: string): SpawnResult => ({ ok: false, text: `ERROR: no sub-agent "${id}" in this session.${subs().length ? ` Known agents: ${subs().map((a) => a.id).join(', ')}.` : ' There are none; launch one with the agent tool.'}` });
+    return {
+      list: () => {
+        const all = subs();
+        if (!all.length) { return 'No sub-agents in this conversation.'; }
+        return all.map((a) => {
+          const secs = Math.round((a.runMs + (a.busy && a.startedAt ? Date.now() - a.startedAt : 0)) / 1000);
+          const state = a.busy ? `${a.status}: ${a.activity}` : a.outcome ?? a.status;
+          const prog = a.progress ? ` | progress: ${a.progress.text}${a.progress.percent !== undefined ? ` (${a.progress.percent}%)` : ''}` : '';
+          const owns = this.sessions.get(sid)?.team.claimsOf(a.id).length;
+          return `${a.id} [${a.type ?? 'agent'}] "${a.description ?? a.name}" - ${state} (${a.tokens} tokens, ${secs}s${a.background ? ', background' : ''}${owns ? `, owns ${owns} path${owns > 1 ? 's' : ''}` : ''})${prog}`;
+        }).join('\n');
+      },
+      report: (id) => {
+        const rt = find(id);
+        if (!rt) { return unknown(id); }
+        if (rt.busy) { return { ok: true, agentId: id, text: `Agent ${id} ("${rt.description}") is still ${rt.status}: ${rt.activity}. You will be notified when it finishes; do not poll.` }; }
+        if (!rt.outcome) { return { ok: true, agentId: id, text: `Agent ${id} ("${rt.description}") is idle and has not produced a report yet.` }; }
+        return this.subResult(rt);
+      },
+      wait: (ids, o, signal) => this.waitFor(sid, selfId, ids, o, signal),
+      claim: (paths, release) => {
+        const team = this.sessions.get(sid)?.team;
+        if (!team || !selfId) { return 'ERROR: only a sub-agent can claim files (the main agent coordinates and edits freely, unless a sub-agent owns the file).'; }
+        if (release) {
+          const out = team.release(selfId, paths.length ? paths : undefined);
+          return out.length ? `Released ${out.length} path${out.length > 1 ? 's' : ''}.` : 'Nothing to release.';
+        }
+        const r = team.claim(selfId, paths);
+        const lines = [r.granted.length ? `Claimed: ${r.granted.join(', ')}.` : '', ...r.denied.map((d) => `NOT claimed: ${d.path} is owned by agent ${d.owner}; send_message it instead of editing.`)].filter(Boolean);
+        return lines.join('\n') || 'Nothing to claim.';
+      },
+      notes: (action, title, text) => {
+        const team = this.sessions.get(sid)?.team;
+        if (!team) { return 'ERROR: no such conversation.'; }
+        return action === 'read' ? team.readNotes() : team.addNote(selfId ?? 'a1', title ?? '', text ?? '');
+      },
+      progress: (status, percent) => {
+        const rt = selfId ? this.sessions.get(sid)?.agents.get(selfId) : undefined;
+        if (!rt) { return 'ERROR: only a sub-agent reports progress.'; }
+        const pct = percent !== undefined && Number.isFinite(percent) ? Math.max(0, Math.min(100, Math.round(percent))) : undefined;
+        rt.progress = { text: status.slice(0, 160), ...(pct !== undefined ? { percent: pct } : {}), at: Date.now() };
+        this.changed();
+        return 'Progress recorded.';
+      },
+      merge: async (id) => {
+        const rt = find(id);
+        if (!rt) { return unknown(id); }
+        if (rt.busy) { return { ok: false, text: `ERROR: agent ${id} is still working; merge after it has finished (wait_for_agents).` }; }
+        if (!rt.worktree) { return { ok: false, text: `Agent ${id} worked in the shared workspace, so there is nothing to merge: its changes are already there.` }; }
+        if (!this.deps.mergeWorktree) { return { ok: false, text: 'ERROR: merging is not available in this setup; the user can merge from the Changes panel.' }; }
+        const r = await this.deps.mergeWorktree(sid, id);
+        return { ok: r.ok, agentId: id, text: r.ok ? `${r.text}\nRun the project checks now to confirm the merged result.` : r.text };
+      },
+      stop: (id) => {
+        const rt = find(id);
+        if (!rt) { return unknown(id); }
+        if (!rt.busy) { return { ok: true, agentId: id, text: `Agent ${id} ("${rt.description}") is not running (${rt.outcome ?? rt.status}); nothing to stop.` }; }
+        this.stop(sid, id);
+        return { ok: true, agentId: id, text: `Stopped agent ${id} ("${rt.description}"). Its context is kept; send_message can continue it.` };
+      },
+    };
+  }
+
+  /** wait_for_agents: see AgentControl.wait. The waiting agent gives its concurrency slot up while it waits. */
+  private async waitFor(sid: string, selfId: string | undefined, refs: string[], o: { timeoutMs: number; any: boolean }, signal: AbortSignal): Promise<SpawnResult> {
+    const s = this.sessions.get(sid);
+    const self = s ? (selfId ? s.agents.get(selfId) : s.main()) : undefined;
+    if (!s || !self) { return { ok: false, text: 'ERROR: no such conversation.' }; }
+    const targets: AgentRuntime[] = [];
+    for (const ref of refs) {
+      const t = this.resolveAgent(sid, ref, self);
+      if (!t || t.role !== 'sub') { return { ok: false, text: `ERROR: no sub-agent "${ref}" in this session. Known agents: ${[...s.agents.values()].filter((a) => a.role === 'sub' && a.id !== self.id).map((a) => a.id).join(', ') || 'none'}.` }; }
+      if (t.id === self.id) { return { ok: false, text: 'ERROR: you cannot wait for yourself.' }; }
+      if (!targets.includes(t)) { targets.push(t); }
+    }
+    // A wait that could never end: an agent that (through any chain) is waiting for this one.
+    const reaches = (from: AgentRuntime, goal: string, seen = new Set<string>()): boolean => {
+      if (from.id === goal) { return true; }
+      if (seen.has(from.id)) { return false; }
+      seen.add(from.id);
+      return [...from.waitingOn].some((id) => { const n = s.agents.get(id); return !!n && reaches(n, goal, seen); });
+    };
+    for (const t of targets) {
+      if (reaches(t, self.id)) { return { ok: false, text: `ERROR: agent ${t.id} is (directly or through others) waiting for you, so waiting for it would never end. Do not wait; send_message it what it needs instead.` }; }
+    }
+    const report = (list: AgentRuntime[], timedOut: AgentRuntime[] = []): SpawnResult => {
+      // A report handed over here is not delivered again as a notification.
+      self.inbox = self.inbox.filter((i) => !list.some((t) => t.id === i.id));
+      const parts = list.map((t) => { const r = this.subResult(t); return `--- ${t.id} "${t.description}" (${t.outcome ?? t.status}) ---\n${r.text.length > 6000 ? `${r.text.slice(0, 6000)}\n[report cut]` : r.text}`; });
+      const still = timedOut.map((t) => `${t.id} "${t.description}" is still ${t.status}: ${t.activity}`);
+      const head = still.length ? `${o.any && list.length ? 'Not all finished' : 'Timed out'}. ${still.join('; ')}. Call wait_for_agents again to keep waiting, or continue with other work.\n\n` : '';
+      const changed = list.flatMap((t) => this.changedBy(t).changed ?? []);
+      return { ok: true, text: head + parts.join('\n\n'), ...(changed.length ? { changed } : {}) };
+    };
+    const open = () => targets.filter((t) => t.busy);
+    if (!open().length) { return report(targets); }
+    if (o.any && targets.some((t) => !t.busy && t.outcome)) { return report(targets.filter((t) => !t.busy && t.outcome), open()); }
+    const names = open().map((t) => t.id).join(', ');
+    self.waitingOn = new Set(open().map((t) => t.id));
+    const waitStart = Date.now();
+    self.waitingSince = waitStart;
+    const wasHolding = self.holdsSlot;
+    const before = { status: self.status, activity: self.activity };
+    if (wasHolding) { self.holdsSlot = false; this.release(); }
+    this.setStatus(self, before.status === 'queued' ? 'running' : before.status, `Waiting for ${names}`);
+    let timer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
+    let settled = false;
+    let wake: () => void = () => undefined;
+    const check = () => {
+      if (settled) { return; }
+      const done = targets.filter((t) => !t.busy);
+      if (o.any ? done.some((t) => t.outcome) : !open().length) {
+        settled = true;
+        // A parent that gets a background agent's report here must not get it again as a notification.
+        for (const t of done) { if (t.parentId === self.id && t.background) { t.consumedByParent = true; } }
+        wake();
+      }
+    };
+    try {
+      await new Promise<void>((resolve, reject) => {
+        wake = resolve;
+        for (const t of open()) { t.finishWaiters.push(check); }
+        timer = setTimeout(() => { settled = true; resolve(); }, o.timeoutMs);
+        onAbort = () => { settled = true; reject(new Error('Cancelled')); };
+        if (signal.aborted) { onAbort(); } else { signal.addEventListener('abort', onAbort, { once: true }); }
+      });
+    } finally {
+      if (timer) { clearTimeout(timer); }
+      if (onAbort) { signal.removeEventListener('abort', onAbort); }
+      self.waitingOn = new Set();
+      self.waitedMs += Date.now() - waitStart;
+      self.waitingSince = undefined;
+      for (const t of targets) { t.finishWaiters = t.finishWaiters.filter((f) => f !== check); }
+    }
+    if (wasHolding) { await this.acquire(self); self.holdsSlot = true; }
+    this.setStatus(self, 'running', before.activity.startsWith('Waiting') ? 'Thinking…' : before.activity);
+    const finished = targets.filter((t) => !t.busy && t.outcome);
+    return report(finished, open());
+  }
+
+  /** Stops a sub-agent that went over its token or time limit; subResult tells the parent why. */
+  private overBudget(rt: AgentRuntime, why: string): void {
+    rt.budgetHit = why;
+    this.emit(rt, { type: 'info', text: `Stopped: ${why}.`, error: true });
+    this.stop(rt.sessionId, rt.id);
+  }
+
+  /** Checks a sub-agent's active run time (time spent waiting for others does not count) against the limit. */
+  private watchLimits(rt: AgentRuntime): void {
+    const minutes = this.deps.agentLimits?.().minutes ?? 0;
+    if (!(minutes > 0)) { return; }
+    const limitMs = minutes * 60000;
+    rt.limitTimer = setInterval(() => {
+      const now = Date.now();
+      const active = now - (rt.startedAt ?? now) - rt.waitedMs - (rt.waitingSince ? now - rt.waitingSince : 0);
+      if (active > limitMs && rt.busy && !rt.budgetHit) { this.overBudget(rt, `ran for ${(active / 60000).toFixed(1)} minutes (limit ${minutes})`); }
+    }, Math.max(20, Math.min(5000, limitMs / 4)));
+    rt.limitTimer.unref?.();
   }
 
   private settleSub(rt: AgentRuntime): void {
@@ -634,6 +902,7 @@ export class SessionManager {
   private subResult(rt: AgentRuntime): SpawnResult {
     const where = rt.worktree ? `\n\nThis agent worked on branch ${rt.worktree.branch}. Its changes are not in the main workspace until the user merges them from the Changes panel.` : '';
     if (rt.outcome === 'completed') { return { ok: true, agentId: rt.id, text: `${rt.result}${where}\n\n(agent id ${rt.id}; use send_message to follow up)`, ...this.changedBy(rt) }; }
+    if (rt.budgetHit) { return { ok: false, agentId: rt.id, text: `Agent ${rt.id} ("${rt.description}") was stopped because it ${rt.budgetHit}. Its work so far stays; use send_message to continue it with a narrower task, or finish the rest yourself.`, ...this.changedBy(rt) }; }
     if (rt.outcome === 'cancelled') { return { ok: false, agentId: rt.id, text: `Agent ${rt.id} ("${rt.description}") was stopped by the user before it finished.`, ...this.changedBy(rt) }; }
     return { ok: false, agentId: rt.id, text: `ERROR: agent ${rt.id} ("${rt.description}") failed: ${rt.error ?? 'it finished without a final report (it may have hit its step limit). Try a narrower task.'}`, ...this.changedBy(rt) };
   }
@@ -647,6 +916,7 @@ export class SessionManager {
     const s = this.sessions.get(sub.sessionId);
     const parent = sub.parentId ? s?.agents.get(sub.parentId) : undefined;
     if (!parent) { return; }
+    if (sub.consumedByParent) { sub.consumedByParent = false; return; }
     // Even a failed or stopped agent may have changed files: the parent's next turn checks them.
     const changed = this.changedBy(sub).changed;
     if (changed) { parent.agent.markExternalChanges(changed); }
@@ -765,6 +1035,9 @@ export class SessionManager {
       spent: (tokens) => {
         if (!Number.isFinite(tokens) || tokens <= 0) { return; }
         rt.tokens += Math.round(tokens);
+        rt.runTokens += Math.round(tokens);
+        const cap = rt.role === 'sub' ? this.deps.agentLimits?.().tokens ?? 0 : 0;
+        if (cap > 0 && rt.runTokens > cap && !rt.budgetHit) { this.overBudget(rt, `used ${rt.runTokens.toLocaleString('en-US')} tokens (limit ${cap.toLocaleString('en-US')})`); }
         this.changed();
         this.saveSoon(rt);
       },

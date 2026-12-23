@@ -5,11 +5,12 @@
   const log = $('log'), input = $('in'), composer = $('composer');
   const { md, esc, autolink } = window.InfraonMd;
   const state = { mode: 'ask', effort: 'medium', model: '', models: [], modeInfo: {}, effortInfo: {}, commands: [], sessionId: '', agentId: '', mainId: '', viewingSub: false, focusedAgent: {}, agentTypes: [], contextLimit: 0 };
-  let logo = '', agents = [], busy = false, cur = null, curText = '', curTurn = -1, images = [], bookmarks = new Set(), replaying = false;
+  let logo = '', agents = [], busy = false, cur = null, curText = '', curTurn = -1, images = [], audio = [], bookmarks = new Set(), replaying = false;
   const BUSY = ['queued', 'running', 'waiting'];
   const STATUS_LABEL = { idle: 'Idle', queued: 'Queued', running: 'Working', waiting: 'Needs your approval', error: 'Error', interrupted: 'Interrupted' };
   const OUTCOME_LABEL = { completed: 'Completed', failed: 'Failed', cancelled: 'Stopped' };
   const post = (m) => vscode.postMessage(m);
+  window.InfraonUx = Object.assign(window.InfraonUx || {}, { post });   // the ux-* add-on modules message the host through this (acquireVsCodeApi may be called only once)
   if (window.InfraonProbe) { window.InfraonProbe.install(post, () => !!state.e2e); }
   /* Follow new output only while the user is at the bottom; scrolling up to read stops the follow (like Claude). */
   let pinned = true;
@@ -701,7 +702,8 @@
     const busyNow = BUSY.includes(a.status);
     const title = isMain ? 'Main conversation' : (a.description || a.name);
     const meta = [isMain ? a.model : a.type, fmtDur(elapsedOf(a)), `${fmtTokens(a.tokens)} tokens`].filter(Boolean).map(esc).join(' · ');
-    const line = busyNow ? `${mapStatus(a)}${a.activity ? ` · ${a.activity}` : ''}` : `${mapStatus(a)}${a.error ? `: ${a.error}` : ''}`;
+    const prog = a.progress ? ` · ${a.progress.text}${typeof a.progress.percent === 'number' ? ` (${a.progress.percent}%)` : ''}` : '';
+    const line = busyNow ? `${mapStatus(a)}${a.activity ? ` · ${a.activity}` : ''}${prog}` : `${mapStatus(a)}${a.error ? `: ${a.error}` : ''}`;
     const tip = isMain ? 'Open the main conversation' : `Open this agent: ${a.description || a.name}`;
     return `<div class="am-node st-${esc(mapState(a))}${a.id === state.agentId ? ' active' : ''}" data-am="${esc(a.id)}" data-main="${isMain ? 1 : 0}" role="button" tabindex="0" title="${esc(tip)}">
       <div class="am-top"><span class="dot"></span><b class="am-title">${esc(title)}</b>${!isMain && busyNow ? '<button class="icon-btn am-stop" data-amstop="1" title="Stop this agent">■</button>' : ''}</div>
@@ -1212,6 +1214,7 @@
   $('effortPill').onclick = (e) => showMenu(e.currentTarget, Object.entries(state.effortInfo).map(([key, v]) => ({ id: key, label: v.label, desc: v.description, active: key === state.effort })), (it) => post({ type: 'setEffort', value: it.id }));
   $('modelPill').onclick = (e) => {
     const items = state.models.map((m) => ({ id: m, label: m, active: m === state.model }));
+    if (state.models.length) { items.unshift({ id: 'auto', label: 'Auto', desc: 'Picks the model for each task: a fast one for quick questions, the strongest for builds and hard bugs', active: state.model === 'auto' }, { sep: true }); }
     if (!items.length) { items.push({ id: state.model, label: state.model || '(no models found)', active: true }); }
     items.push({ sep: true }, { id: '__refresh', label: 'Refresh model list' });
     showMenu(e.currentTarget, items, (it) => post(it.id === '__refresh' ? { type: 'refreshModels' } : { type: 'setModel', value: it.id }));
@@ -1290,11 +1293,11 @@
 
   function send() {
     const t = input.value.trim();
-    if (!t && !images.length) { return; }
+    if (!t && !images.length && !audio.length) { return; }
     if (t) { pushHistory(t); saveHistory(); }
     histIdx = -1; histDraft = '';
-    post({ type: 'send', text: t, images: images.map(({ name, mime, dataUrl, thumb }) => ({ name, mime, dataUrl, thumb })) });
-    input.value = ''; images = []; renderAttach(); autosize(); hidePopup();
+    post({ type: 'send', text: t, images: images.map(({ name, mime, dataUrl, thumb }) => ({ name, mime, dataUrl, thumb })), audio });
+    input.value = ''; images = []; audio = []; renderAttach(); autosize(); hidePopup();
     scroll(true);   // sending always jumps to the latest and follows again, even when queued or sent mid-turn
   }
   function autosize() { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, innerHeight * 0.4)}px`; }
@@ -1362,6 +1365,14 @@
   }
   function addFiles(files) {
     for (const f of files) {
+      if (f.type.startsWith('audio/')) {
+        if (audio.length >= 3) { add('info error', 'Up to 3 audio files per message.'); continue; }
+        if (f.size > 25 * 1024 * 1024) { add('info error', `${esc(f.name)} is larger than 25 MB.`); continue; }
+        const ar = new FileReader();
+        ar.onload = () => { audio.push({ name: f.name || `audio-${audio.length + 1}`, mime: f.type, dataUrl: ar.result }); renderAttach(); };
+        ar.readAsDataURL(f);
+        continue;
+      }
       if (!f.type.startsWith('image/')) { continue; }
       if (images.length >= MAX_IMAGES) { add('info error', `Up to ${MAX_IMAGES} images per message.`); break; }
       if (f.size > MAX_BYTES) { add('info error', `${esc(f.name)} is larger than 10 MB.`); continue; }
@@ -1376,9 +1387,10 @@
   }
   function renderAttach() {
     const box = $('attach');
-    box.innerHTML = images.map((im, i) => `<span class="att-chip" title="${esc(im.name)}"><img src="${esc(im.thumb)}" alt=""><span>${esc(im.name)}</span><small>${im.w}×${im.h}</small><button class="icon-btn" data-rm="${i}" title="Remove">×</button></span>`).join('');
+    box.innerHTML = audio.map((a, i) => `<span class="att-chip" title="${esc(a.name)}"><span>🎧 ${esc(a.name)}</span><button class="icon-btn" data-rma="${i}" title="Remove">×</button></span>`).join('') + images.map((im, i) => `<span class="att-chip" title="${esc(im.name)}"><img src="${esc(im.thumb)}" alt=""><span>${esc(im.name)}</span><small>${im.w}×${im.h}</small><button class="icon-btn" data-rm="${i}" title="Remove">×</button></span>`).join('');
     box.querySelectorAll('[data-rm]').forEach((b) => (b.onclick = () => { images.splice(Number(b.dataset.rm), 1); renderAttach(); }));
-    box.style.display = images.length ? 'flex' : 'none';
+    box.querySelectorAll('[data-rma]').forEach((b) => (b.onclick = () => { audio.splice(Number(b.dataset.rma), 1); renderAttach(); }));
+    box.style.display = images.length || audio.length ? 'flex' : 'none';
   }
   input.addEventListener('paste', (e) => {
     const files = [...(e.clipboardData?.items || [])].filter((i) => i.kind === 'file' && i.type.startsWith('image/')).map((i) => i.getAsFile()).filter(Boolean);

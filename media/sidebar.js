@@ -48,7 +48,7 @@
       <div class="kv"><span>Status</span><b><span class="hdot ${dot}"></span>${healthText}</b></div>
       ${h.ok === false ? `<div class="err">${esc(h.error || '')} <a href="#" id="keyLink">Set API key</a></div>` : ''}
       ${h.state === 'degraded' ? `<div class="err">The gateway answers, but ${esc(l.model)} did not reply to a test request${h.modelError ? ` (${esc(h.modelError)})` : ''}. Chats will wait or fail until it recovers.</div>` : ''}
-      <div class="kv"><span>Model</span><select id="modelSel">${(l.models.length ? l.models : [l.model]).map((m) => `<option${m === l.model ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select></div>
+      <div class="kv"><span>Model</span><select id="modelSel">${(l.models.length ? ['auto', ...l.models] : [l.model]).map((m) => `<option value="${esc(m)}"${m === l.model ? ' selected' : ''}>${m === 'auto' ? 'Auto (best model per task)' : esc(m)}</option>`).join('')}</select></div>
       ${l.selfReview ? selfReviewRow(l.selfReview) : ''}
       <div class="kv"><span>Context</span><b>${k(l.contextWindow)} tokens</b></div>
       <div class="kv"><span>Agents</span><b>${l.running} running${l.queued ? ` · ${l.queued} queued` : ''} / limit ${l.maxConcurrent}</b></div>

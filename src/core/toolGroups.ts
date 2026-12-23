@@ -35,12 +35,22 @@ export const LOAD_TOOLS = 'load_tools';
 export const GROUP_INFO: Record<string, string> = {
   browser: 'needed for any check of a web page or UI at a URL (forms, validation messages, layout, console errors, network calls): open pages, click and type, read the page, network traffic, failure simulation, screenshots, accessibility/performance audits',
   files: 'create an empty folder, copy a file or folder, file size and dates',
-  delegation: 'sub-agents: when the user gives several independent tasks in one message, load this and run one sub-agent per task in parallel; also to hand a broad investigation to a sub-agent',
+  delegation: 'sub-agents (launch, message, list, read the report of, stop): when the user gives several independent tasks in one message, load this and run one sub-agent per task in parallel; also to hand a broad investigation to a sub-agent',
 };
 
 /** The sub-agent tools' group; Agent.specsFor offers it (they are specs, not Tool objects). */
 export const DELEGATION_GROUP = 'delegation';
 const FILE_GROUP_TOOLS = new Set(['create_dir', 'copy_path', 'file_info']);
+
+/**
+ * Whether the user's message asks for delegation: names sub-agents or parallel work, or lists several numbered tasks.
+ * The model rarely loads the delegation group on its own (it has a stand-in: doing the tasks itself, one by one), so
+ * the loop loads it before the first model call when this holds. A false positive only costs the group's tokens.
+ */
+export function asksForDelegation(text: string): boolean {
+  if (/\bsub[- ]?agents?\b|\b(?:in|at the same time|run|work)\s+parallel(?:ly)?\b|\bparallel(?:ly)?\s+(?:tasks?|work|agents?)\b|\bconcurrently\b|\bsimultaneously\b|\bfan[- ]?out\b|\bspawn\b.{0,30}\bagents?\b/i.test(text)) { return true; }
+  return (text.match(/^\s*\d+[.)]\s+\S/gm) ?? []).length >= 3;
+}
 
 /** The group a tool is deferred in, or undefined when it is always sent (see the design comment). */
 export function groupFor(name: string): string | undefined {

@@ -32,6 +32,8 @@ import { Meter } from './meter';
 import { createFsTools, runShell } from '../core/fstools';
 import { matchesGlob } from '../core/glob';
 import { LlmConfig, LlmFn } from '../core/llm';
+import { AutoContext } from '../core/autoModel';
+import { resolveSampling } from '../core/sampling';
 import { Effort } from '../core/policy';
 import { DiagnoseFirstSetting } from '../core/diagnosis';
 import { REVIEW_SYSTEM, SELF_REVIEW_DEFAULT, SelfReviewSetting } from '../core/selfReview';
@@ -44,6 +46,8 @@ export const AGENT_KINDS: AgentKind[] = ['infraon', 'cline'];
 
 export interface EvalOptions {
   tasks: EvalTask[];
+  /** With llmConfig.model = "auto": the models Auto chooses from (autoModel.ts). Each run records which models it used. */
+  auto?: AutoContext;
   /** Agents to run every task with (default: just this extension's agent). */
   agents?: AgentKind[];
   /** Metering proxy every agent talks through; when set, LLM numbers come from it. */
@@ -100,6 +104,8 @@ export interface RunResult {
   /** Prompt tokens the gateway served from its prefix cache (0 when it does not report them). */
   cachedTokens: number;
   toolCalls: Record<string, number>;
+  /** LLM calls per model, for an Auto run (which model did the work). */
+  models?: Record<string, number>;
   filesChanged: string[];
   checkOutput: string;
   /** For a failed run whose check ran: the first failing test and its message (failures.ts). */
@@ -227,6 +233,7 @@ async function runOne(task: EvalTask, run: number, kind: AgentKind, opts: EvalOp
   let llmCalls = 0, promptTokens = 0, completionTokens = 0, cachedTokens = 0;
   let review: RunResult['review'];
   let gradingMs = 0;
+  const modelCalls: Record<string, number> = {};
   const counted: LlmFn = async (cfg, messages, tools, onToken, signal, onToolProgress, onEvent) => {
     if (opts.gradeBeforeReview && !review && messages[0]?.role === 'system' && messages[0].content === REVIEW_SYSTEM) {
       const t0 = Date.now();
@@ -239,6 +246,7 @@ async function runOne(task: EvalTask, run: number, kind: AgentKind, opts: EvalOp
       gradingMs += Date.now() - t0;
     }
     llmCalls++;
+    modelCalls[cfg.model] = (modelCalls[cfg.model] ?? 0) + 1;
     const r = await deps.llm(cfg, messages, tools, onToken, signal, onToolProgress, onEvent);
     promptTokens += r.usage?.prompt ?? 0;
     completionTokens += r.usage?.completion ?? 0;
@@ -284,7 +292,10 @@ async function runOne(task: EvalTask, run: number, kind: AgentKind, opts: EvalOp
     if (r.stderr.trim()) { note(`cline stderr: ${r.stderr.slice(-2000)}`); }
   } else {
     const agent = new Agent({
-      root: work, llm: counted, getConfig: () => opts.llmConfig, tools: () => createFsTools(),
+      root: work, llm: counted, tools: () => createFsTools(),
+      // Auto: each request is sent with the model Auto chose, and that model's own sampling.
+      getConfig: opts.auto ? (o) => ({ ...opts.llmConfig, model: o.model, ...resolveSampling(o.model) }) : () => opts.llmConfig,
+      autoModel: opts.auto ? () => opts.auto! : undefined,
       checks: () => detectVerifyCommands(work),
       diagnoseFirst: opts.diagnoseFirst ? () => opts.diagnoseFirst! : undefined,
       selfReview: () => opts.selfReview ?? SELF_REVIEW_DEFAULT,
@@ -317,13 +328,14 @@ async function runOne(task: EvalTask, run: number, kind: AgentKind, opts: EvalOp
   else if (!grade.passed) { reason = timedOut ? 'timed out and the check fails' : agentError ? `agent error: ${agentError.slice(0, 200)}` : 'check failed'; }
   const passed = reason === 'passed';
   const failure = passed || touched.length ? undefined : firstFailure(grade.output);
+  if (opts.auto) { note(`models used (LLM calls): ${Object.entries(modelCalls).map(([m, n]) => `${m} ${n}`).join(', ') || 'none'}`); }
   note(`usage: ${llmCalls} LLM calls, ${promptTokens} tokens in, ${completionTokens} tokens out, ${(durationMs / 1000).toFixed(1)} s${opts.meter ? `, ${(llmMs / 1000).toFixed(1)} s waiting on the model` : ''}`);
   fs.writeFileSync(logFile, `${log.join('\n')}\n\nRESULT: ${passed ? 'PASS' : `FAIL (${reason})`}${failure ? `\nFIRST FAILURE: ${describeFailure(failure)}` : ''}\n`);
   if (!opts.keep) { try { fs.rmSync(path.join(base, 'original'), { recursive: true, force: true }); fs.rmSync(work, { recursive: true, force: true }); } catch { /* best effort */ } }
 
   return {
     agent: kind, task: task.name, run, passed, reason, durationMs, llmCalls, promptTokens, completionTokens, cachedTokens, llmMs, avgFirstByteMs, failedLlmCalls,
-    toolCalls, filesChanged,
+    toolCalls, ...(opts.auto ? { models: modelCalls } : {}), filesChanged,
     checkOutput: grade.output.slice(-4000), ...(failure ? { failure } : {}), logFile, ...(opts.keep ? { workDir: work } : {}), ...(agentError ? { agentError } : {}), timedOut,
     ...(review ? { review } : {}),
   };
@@ -435,7 +447,18 @@ export function formatReport(rep: EvalReport): string {
   return [line(rows[0]), widths.map((w) => '-'.repeat(w)).join('  '), ...rows.slice(1).map(line), '',
     `Overall: ${s.passed}/${s.runs} runs passed (${(s.passRate * 100).toFixed(0)}%) — model ${rep.model}, effort ${rep.effort}`,
     ...(s.tokens ? [`Tokens: ${s.tokens.prompt} prompt (${s.tokens.cached} cached) / ${s.tokens.completion} completion`] : []),
+    ...modelLines(rep),
     ...(spread ? [`Pass rate per repeat: ${spread}`] : []), ...reviewLines(rep), ...failureLines(rep)].join('\n');
+}
+
+/** For Auto runs: how many LLM calls each model made, and how many runs each model took part in. */
+export function modelLines(rep: EvalReport): string[] {
+  const rs = rep.runs.filter((r) => r.models);
+  if (!rs.length) { return []; }
+  const calls: Record<string, number> = {}; const runs: Record<string, number> = {};
+  for (const r of rs) { for (const [m, n] of Object.entries(r.models!)) { calls[m] = (calls[m] ?? 0) + n; runs[m] = (runs[m] ?? 0) + 1; } }
+  const total = Object.values(calls).reduce((a, b) => a + b, 0) || 1;
+  return ['Models Auto used: ' + Object.keys(calls).sort((a, b) => calls[b] - calls[a]).map((m) => `${m} ${Math.round(calls[m] / total * 100)}% of calls (${runs[m]}/${rs.length} runs)`).join(', ')];
 }
 
 /**

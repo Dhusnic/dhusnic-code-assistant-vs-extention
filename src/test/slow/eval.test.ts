@@ -238,3 +238,29 @@ test('eval CLI: arguments', () => {
   assert.match(String(parseArgs(['--bogus'])), /unknown option --bogus/);
   assert.equal(parseArgs(['--help']), 'help');
 });
+
+test('eval runner: with model "auto" each request uses the model Auto chose, and the run records which', async () => {
+  const seen: string[] = [];
+  const fake = scripted([
+    call('read_file', { path: 'src/paginate.js' }, 'r1'),
+    call('write_file', { path: 'src/paginate.js', content: PAGINATE_FIXED }, 'w1'),
+    text('Fixed both off-by-one bugs.'),
+  ]);
+  const llm: LlmFn = (cfg, ...rest) => { seen.push(cfg.model); return fake.llm(cfg, ...rest); };
+  const rep = await runEval({
+    tasks: [task('fix-off-by-one')], llmConfig: { ...CFG, model: 'auto' }, effort: 'medium', logDir: await tmpDir(), selfReview: 'off', requirements: false,
+    auto: { available: ['qwen3-coder-next', 'gpt-oss-120b', 'deepseek-v4-flash'], base: 'qwen3-coder-next' },
+  }, { llm });
+  const r = rep.runs[0];
+  assert.ok(seen.length > 0 && seen.every((m) => m !== 'auto'), `no request goes out as "auto": ${seen.join(', ')}`);
+  assert.deepEqual(Object.keys(r.models ?? {}), [seen[0]]);
+  assert.equal(Object.values(r.models!)[0], r.llmCalls);
+  assert.match(fs.readFileSync(r.logFile, 'utf8'), /models used \(LLM calls\): /);
+  assert.match(formatReport(rep), /Models Auto used: .* 100% of calls \(1\/1 runs\)/);
+});
+
+test('eval CLI: --auto-models takes a comma list', () => {
+  const a = parseArgs(['--model', 'auto', '--auto-models', 'a, b,c']);
+  assert.equal(typeof a, 'object');
+  assert.deepEqual((a as any).autoModels, ['a', 'b', 'c']);
+});

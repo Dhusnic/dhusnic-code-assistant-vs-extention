@@ -1,4 +1,6 @@
-export interface HtmlParts { nonce: string; cspSource: string; cssUri: string; jsUri: string; mdUri: string; logoSvg: string; mermaidUri?: string; probeUri?: string }
+export interface HtmlParts { nonce: string; cspSource: string; cssUri: string; jsUri: string; mdUri: string; logoSvg: string; mermaidUri?: string; probeUri?: string;
+  /** Session tab only: UX add-on stylesheets and scripts (media/ux-*), loaded after chat.css and session.js. */
+  extraCss?: string[]; extraJs?: string[] }
 
 const ARROW_UP = '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M8 2.5l5 5-1.1 1.1L8.8 5.5V13.5H7.2V5.5L4.1 8.6 3 7.5z"/></svg>';
 const STOP = '<svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="2"/></svg>';
@@ -25,13 +27,14 @@ function head(p: HtmlParts): string {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${p.cspSource} 'unsafe-inline'; img-src ${p.cspSource} data:; font-src ${p.cspSource}; script-src 'nonce-${p.nonce}';">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${p.cssUri}">
+${(p.extraCss ?? []).map((u) => `<link rel="stylesheet" href="${u}">`).join('\n')}
 </head>`;
 }
 
 /** Mermaid (3.5 MB) is not loaded here: session.js fetches it from body[data-mermaid] when the first diagram appears. */
 const scripts = (p: HtmlParts): string =>
   `${p.probeUri ? `<script nonce="${p.nonce}" src="${p.probeUri}"></script>\n` : ''}<script nonce="${p.nonce}" src="${p.mdUri}"></script>
-<script nonce="${p.nonce}" src="${p.jsUri}"></script>`;
+<script nonce="${p.nonce}" src="${p.jsUri}"></script>${(p.extraJs ?? []).map((u) => `\n<script nonce="${p.nonce}" src="${u}"></script>`).join('')}`;
 
 /** One editor tab = one session (with any number of agents). */
 export function buildSessionHtml(p: HtmlParts): string {
@@ -55,7 +58,7 @@ export function buildSessionHtml(p: HtmlParts): string {
   <div id="attach"></div>
   <textarea id="in" rows="2" placeholder="Ask anything, @ to mention a file, / for commands, paste a screenshot"></textarea>
   <div id="tools">
-    <button class="pill" id="clipBtn" title="Attach screenshots or images">${CLIP}</button>
+    <button class="pill" id="clipBtn" title="Attach screenshots, images or audio">${CLIP}</button>
     <button class="pill" id="skillsPill" title="Skills: create, manage and run (/skills)">${BOLT}<span>Skills</span></button>
     <button class="pill" id="modePill" title="Permission mode (Shift+Tab to cycle)"><span>Ask before edits</span>${CHEVRON}</button>
     <button class="pill" id="effortPill" title="Reasoning effort"><span>Effort: Medium</span>${CHEVRON}</button>
@@ -64,7 +67,7 @@ export function buildSessionHtml(p: HtmlParts): string {
     <button id="stop" title="Stop this agent">${STOP}</button>
     <button id="send" title="Send (Enter)">${ARROW_UP}</button>
   </div>
-  <input type="file" id="file" accept="image/*" multiple hidden>
+  <input type="file" id="file" accept="image/*,audio/*" multiple hidden>
 </div>
 ${scripts(p)}
 </body></html>`;

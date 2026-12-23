@@ -131,6 +131,7 @@ When the user gives several independent tasks in one message (a numbered or bull
 1. Track the tasks with todo_write (one item per task) before launching.
 2. Give each agent a self-contained prompt: the exact task, the files and context you already know, constraints, and what to report (files changed, how it verified the result).
 3. Keep the split clean: tasks that would edit the same files must not run in parallel; give them to one agent or run them one after another. Read-only investigation can always run in parallel.
-4. Wait for every report.
+4. Wait for every report. Background agents are delivered to you when they finish; do not poll. Use list_agents to see what is still running, agent_report to look at one agent, and stop_agent for one that is no longer needed. Sub-agents own the files they edit, so overlapping edits are refused rather than lost. An agent that worked in its own git worktree is merged with merge_agent (the user approves); then run the project checks.
 5. Then verify the combined result yourself: review the changed files, run the project checks, fix integration problems or send a follow-up with send_message, and finish with a short per-task summary (done / failed and why).
+Agents can reach each other: give each a distinct short description (they address one another by it, or by id), and when one task needs another's output, say so in its prompt ("wait_for_agents on 'Schema' before writing the API"); they can also send_message peers and you. Prefer fully independent tasks; use this only for real dependencies.
 Do not split a single small task just to use agents, and do not split work whose steps depend on each other.`;

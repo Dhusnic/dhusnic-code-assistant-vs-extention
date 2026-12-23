@@ -2,7 +2,7 @@
     "name": "infraon-code-assistant",
     "displayName": "Infraon Code Assistant",
     "description": "Agentic AI coding assistant powered by the company-hosted LLM",
-    "version": "0.37.1",
+    "version": "0.38.2",
     "publisher": "infraon",
     "engines": {
         "vscode": "^1.90.0"
@@ -349,6 +349,18 @@
                         "additionalProperties": false,
                         "description": "Use specific models for smaller jobs. Anything left empty uses the model selected in the chat.",
                         "order": 8
+                    },
+                    "infraonAssistant.autoModel": {
+                        "type": "object",
+                        "default": {},
+                        "properties": {
+                            "fast": { "type": "string" },
+                            "standard": { "type": "string" },
+                            "strong": { "type": "string" }
+                        },
+                        "additionalProperties": false,
+                        "markdownDescription": "Used when the model picker is set to **Auto**. Each request is sized up and sent to the model that fits: `fast` for quick questions and lookups, `strong` for builds, refactors and hard bugs, `standard` for everything else. Leave a tier empty to let the extension choose from the gateway's model list by name (size, coder, flash, mini...); empty `standard` uses `#infraonAssistant.model#`.",
+                        "order": 9
                     }
                 }
             },
@@ -481,6 +493,26 @@
                         "type": "boolean",
                         "default": true,
                         "description": "Save about 2,600 tokens on every request by leaving the browser testing tools out until the agent needs them: it sees what they do and loads them in one step (load_tools) when a task needs a browser. Turn off to always send every tool.",
+                        "order": 4
+                    },
+                    "infraonAssistant.agentTeamwork": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Let sub-agents work with each other: see the other agents, wait for one that finishes work they depend on, read its report and send it messages (including to the agent that launched them). Adds about 1,000 characters to each sub-agent request. Sub-agents still cannot launch or stop agents.",
+                        "order": 4
+                    },
+                    "infraonAssistant.agentMaxTokens": {
+                        "type": "number",
+                        "default": 0,
+                        "minimum": 0,
+                        "description": "Most tokens (prompt + completion) one sub-agent run may use. A sub-agent over the limit is stopped and its parent is told, with its work so far kept. 0 = no limit.",
+                        "order": 4
+                    },
+                    "infraonAssistant.agentMaxMinutes": {
+                        "type": "number",
+                        "default": 0,
+                        "minimum": 0,
+                        "description": "Longest one sub-agent run may work, in minutes (time spent waiting for other agents does not count). A sub-agent over the limit is stopped and its parent is told. 0 = no limit.",
                         "order": 4
                     },
                     "infraonAssistant.maxConcurrentAgents": {
@@ -987,8 +1019,8 @@
                     },
                     "infraonAssistant.updateUrl": {
                         "type": "string",
-                        "default": "",
-                        "description": "Optional URL of the update manifest. Empty: https://<gateway host>/infraon-assistant/updates/latest.json, taken from the base URL.",
+                        "default": "http://10.0.5.97:8787/infraon-assistant/updates/latest.json",
+                        "description": "URL of the update manifest, served by the Infraon update server (server/update-server). Empty: https://<gateway host>/infraon-assistant/updates/latest.json, taken from the base URL.",
                         "order": 1
                     }
                 }

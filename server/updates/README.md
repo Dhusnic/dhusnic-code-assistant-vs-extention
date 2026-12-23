@@ -50,3 +50,13 @@ Copy `InfraonCodeAssistant-Installer-<version>.zip`, `InfraonCodeAssistant-Mac-I
 - `"updateUrl": "https://…/latest.json"` uses another manifest location.
 
 Users can set `infraonAssistant.autoUpdate: false` in their user settings. New releases are then announced and installed only when they click Install (mandatory releases are still installed).
+
+## Rust update server (no nginx needed)
+
+[`server/update-server/`](../update-server) is a dependency-free Rust binary that serves `latest.json` and the `.vsix` files from one directory (read-only, whitelisted file names, `GET /healthz`). The extension's `infraonAssistant.updateUrl` defaults to `http://10.0.5.97:8787/infraon-assistant/updates/latest.json`, where it runs as the systemd unit `infraon-update-server` with the directory `/srv/infraon-assistant/updates`.
+
+```sh
+cd server/update-server && cargo build --release      # or build on the server itself
+./target/release/infraon-update-server --dir /srv/infraon-assistant/updates --listen 0.0.0.0:8787
+node scripts/sign-update.js --vsix infraon-code-assistant-X.Y.Z.vsix --out <dir> --notes "…"   # then copy the .vsix, then latest.json
+```

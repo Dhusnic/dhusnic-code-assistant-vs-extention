@@ -1,0 +1,13 @@
+[package]
+name = "infraon-update-server"
+version = "0.1.0"
+edition = "2021"
+description = "Light-weight, dependency-free static update server for the Infraon Code Assistant VS Code extension"
+
+[dependencies]
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"

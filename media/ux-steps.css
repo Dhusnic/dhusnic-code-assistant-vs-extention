@@ -1,0 +1,125 @@
+/* ux-steps.css: styling for media/ux-steps.js (plan features 6-15). Colours come only from --vscode-* variables.
+ * Loaded after chat.css, so rules here match chat.css's specificity and win by order. The rail/dot rules of chat.css
+ * (".turn > :not(:first-child)::before/::after") are kept; only the dot offset is nudged for the taller rows. */
+
+/* ---- bigger step rows with a type icon, bold verb, muted target ---- */
+.tool.ux-step { font-size: 1em; margin: 4px 0; }
+.tool.ux-step > summary { min-height: 30px; padding: 4px 10px; gap: 8px; flex-wrap: wrap; font-size: 1.02em; }
+.tool.ux-step > summary:hover { background: var(--vscode-list-hoverBackground); }
+.tool.ux-step > summary:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.tool.ux-step .status { width: 16px; }
+.tool.ux-step .label { min-width: 0; color: var(--vscode-descriptionForeground); }
+.tool.ux-step .label .ux-verb { color: var(--vscode-foreground); font-weight: 600; margin-right: .35em; }
+.ux-ic { flex: none; width: 18px; text-align: center; font-size: 13px; line-height: 1; opacity: .85; }
+.ux-ic::before { content: '\2022'; }
+.tool[data-ux-kind="read"] .ux-ic::before { content: '\25A4'; }      /* document */
+.tool[data-ux-kind="search"] .ux-ic::before { content: '\2315'; font-size: 15px; }   /* magnifier-ish */
+.tool[data-ux-kind="edit"] .ux-ic::before { content: '\270E'; }      /* pen */
+.tool[data-ux-kind="run"] .ux-ic::before { content: '\276F'; font-weight: 700; }     /* prompt chevron */
+.tool[data-ux-kind="agent"] .ux-ic::before { content: '\2726'; }     /* star: sub-agent */
+.tool[data-ux-kind="web"] .ux-ic::before { content: '\25CE'; }       /* globe-ish */
+.tool[data-ux-kind="edit"] .ux-ic { color: var(--vscode-charts-orange, #d18616); }
+.tool[data-ux-kind="run"] .ux-ic { color: var(--vscode-charts-blue, #3794ff); }
+.tool[data-ux-kind="agent"] .ux-ic { color: var(--vscode-charts-purple, #a855f7); }
+.tool[data-ux-kind="web"] .ux-ic { color: var(--vscode-charts-green, #3fb950); }
+
+/* ---- timeline: dots line up with the taller rows ---- */
+.turn > .tool.ux-step::after { top: 11px; width: 10px; height: 10px; left: -20.5px; }
+.turn > .tool.ux-step:last-child::before { bottom: auto; height: 26px; }
+.turn > .tool.ux-step.fail::after { box-shadow: 0 0 0 3px var(--vscode-sideBar-background), 0 0 0 4px var(--vscode-errorForeground); }
+.turn > .ux-run::after, .turn > .ux-group-toggle::after { top: 11px; }
+.turn > .ux-group-toggle::after { background: transparent; border: 1px solid var(--vscode-descriptionForeground, #888); }
+.turn > .ux-run[data-state="working"]::after { background: var(--vscode-focusBorder); animation: ux-pulse 1.2s ease-in-out infinite; }
+.turn > .ux-run[data-state="done"]::after { background: var(--vscode-testing-iconPassed, #3fb950); }
+.turn > .ux-run[data-state="failed"]::after { background: var(--vscode-errorForeground); }
+
+/* ---- duration chip; slow steps stand out ---- */
+.ux-dur { flex: none; margin-left: auto; font-size: .85em; font-variant-numeric: tabular-nums; color: var(--vscode-descriptionForeground); opacity: .85; }
+.ux-dur:empty { display: none; }
+.ux-dur.slow { color: var(--vscode-editorWarning-foreground, #cca700); opacity: 1; font-weight: 600; }
+.ux-dur.vslow { color: var(--vscode-errorForeground); }
+.tool.ux-step > summary .view-agent { margin-left: 0; }
+.tool.agent-tool.ux-step > summary .view-agent { margin-left: auto; }
+.tool.agent-tool.ux-step > summary .view-agent ~ .ux-dur, .tool.agent-tool.ux-step > summary .ux-dur { margin-left: 8px; }
+
+/* ---- edits: +N -M chip and a 4-line preview that shows while the step is closed ---- */
+.ux-stat { margin-left: .5em; font-size: .92em; font-variant-numeric: tabular-nums; }
+.ux-stat .ux-add { color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-testing-iconPassed, #3fb950)); margin-right: .4em; }
+.ux-stat .ux-del { color: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-errorForeground)); }
+.ux-diffprev { flex: 1 0 100%; order: 10; margin: 2px 0 2px 26px; font-family: var(--vscode-editor-font-family); font-size: 11.5px; line-height: 1.45; border-left: 2px solid var(--vscode-panel-border); }
+.ux-diffprev .pl { padding: 0 8px; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.ux-diffprev .pl.add { background: color-mix(in srgb, var(--vscode-testing-iconPassed, #3fb950) 14%, transparent); }
+.ux-diffprev .pl.del { background: color-mix(in srgb, var(--vscode-errorForeground) 14%, transparent); }
+.ux-diffprev .pl.add::before { content: '+ '; opacity: .7; }
+.ux-diffprev .pl.del::before { content: '\2212 '; opacity: .7; }
+.tool[open] > summary .ux-diffprev { display: none; }
+
+/* ---- failure banner inside the summary (visible while the step is closed) ---- */
+.ux-fail { flex: 1 0 100%; order: 11; margin: 2px 0 2px 26px; padding: 4px 8px; border-radius: 4px; font-size: .92em; line-height: 1.4; white-space: normal; word-break: break-word;
+  color: var(--vscode-errorForeground); background: color-mix(in srgb, var(--vscode-errorForeground) 12%, transparent); border-left: 3px solid var(--vscode-errorForeground); }
+.tool.fail.ux-step { border-color: color-mix(in srgb, var(--vscode-errorForeground) 55%, var(--vscode-panel-border)); }
+.tool[open] > summary .ux-fail { display: none; }
+
+/* ---- formatted detail: args as key: value, long results clamped ---- */
+.tool.ux-step > pre { font-size: 12px; line-height: 1.5; }
+.tool pre.ux-clamp { max-height: 9em; }
+.tool pre.ux-clamp.ux-full { max-height: 60vh; }
+.ux-restools { display: flex; gap: 6px; padding: 3px 8px 5px; border-top: 1px dashed var(--vscode-panel-border); }
+.ux-btn { background: transparent; border: 1px solid var(--vscode-panel-border); color: var(--vscode-textLink-foreground); border-radius: 4px; padding: 1px 8px; font: inherit; font-size: 11.5px; cursor: pointer; }
+.ux-btn:hover { background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground)); }
+.ux-btn:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+
+/* ---- grouped repeats ---- */
+.tool.ux-gh { display: none; }
+.ux-group-toggle { display: flex; align-items: center; gap: 8px; width: calc(100% - 22px); margin: 4px 0 4px 22px; padding: 5px 10px; min-height: 28px; text-align: left; cursor: pointer;
+  font: inherit; color: var(--vscode-descriptionForeground); background: transparent; border: 1px dashed var(--vscode-panel-border); border-radius: var(--radius, 6px); }
+.turn > .ux-group-toggle { margin-left: 22px; width: auto; }
+.ux-group-toggle:hover { background: var(--vscode-list-hoverBackground); color: var(--vscode-foreground); }
+.ux-group-toggle:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+.ux-gcaret::before { content: '\25B8'; display: inline-block; transition: transform .12s; }
+.ux-group-toggle[aria-expanded="true"] .ux-gcaret::before { transform: rotate(90deg); }
+.ux-gtxt { font-weight: 600; }
+
+/* ---- Run card header ---- */
+.ux-run { margin: 6px 0; }
+.ux-run-btn { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; min-height: 32px; text-align: left; cursor: pointer; font: inherit; font-weight: 600;
+  color: var(--vscode-foreground); background: var(--vscode-editorWidget-background, var(--vscode-editor-background)); border: 1px solid var(--vscode-panel-border); border-radius: var(--radius, 6px); }
+.ux-run-btn:hover { background: var(--vscode-list-hoverBackground); }
+.ux-run-btn:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+.ux-run-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--vscode-descriptionForeground); }
+.ux-run[data-state="working"] .ux-run-dot { background: var(--vscode-focusBorder); animation: ux-pulse 1.2s ease-in-out infinite; }
+.ux-run[data-state="done"] .ux-run-dot { background: var(--vscode-testing-iconPassed, #3fb950); }
+.ux-run[data-state="failed"] .ux-run-dot { background: var(--vscode-errorForeground); }
+.ux-run[data-state="failed"] .ux-run-btn { border-color: color-mix(in srgb, var(--vscode-errorForeground) 55%, var(--vscode-panel-border)); }
+.ux-run[data-state="failed"] .ux-run-title { color: var(--vscode-errorForeground); }
+.ux-run-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ux-run-todo { flex: none; display: inline-flex; align-items: center; gap: 6px; font-weight: 400; font-size: .9em; color: var(--vscode-descriptionForeground); }
+.ux-run-todo[hidden] { display: none; }
+.ux-run-bar { width: 48px; height: 4px; border-radius: 2px; overflow: hidden; background: var(--vscode-progressBar-background, var(--vscode-focusBorder)); background: color-mix(in srgb, var(--vscode-foreground) 15%, transparent); }
+.ux-run-bar i { display: block; height: 100%; width: 0; background: var(--vscode-progressBar-background, var(--vscode-focusBorder)); transition: width .3s; }
+.ux-run-caret::before { content: '\25BE'; display: inline-block; color: var(--vscode-descriptionForeground); transition: transform .12s; }
+.turn.ux-collapsed .ux-run-caret::before { transform: rotate(-90deg); }
+
+/* A finished run folds its steps away (failed ones stay so problems are never hidden). */
+.turn.ux-collapsed > .tool:not(.fail), .turn.ux-collapsed > .ux-group-toggle, .turn.ux-collapsed > .todo-card { display: none; }
+.turn.ux-collapsed > .tool.fail.ux-gh { display: none; }
+
+/* ---- status strip above the composer ---- */
+#ux-strip { margin: 0 8px 4px; }
+#ux-strip[hidden] { display: none; }
+.ux-strip-btn { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 26px; padding: 3px 10px; text-align: left; cursor: pointer; font: inherit; font-size: .95em;
+  color: var(--vscode-foreground); background: var(--vscode-editorWidget-background, var(--vscode-editor-background)); border: 1px solid var(--vscode-panel-border); border-radius: 999px; }
+.ux-strip-btn:hover { background: var(--vscode-list-hoverBackground); }
+.ux-strip-btn:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+.ux-strip-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--vscode-focusBorder); animation: ux-pulse 1.2s ease-in-out infinite; }
+#ux-strip[data-mode="wait"] .ux-strip-dot { background: var(--vscode-editorWarning-foreground, #cca700); }
+#ux-strip[data-mode="wait"] .ux-strip-btn { border-color: var(--vscode-editorWarning-foreground, #cca700); }
+.ux-strip-verb { flex: none; font-weight: 600; }
+.ux-strip-target { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--vscode-descriptionForeground); direction: rtl; text-align: left; }
+.ux-strip-meta { flex: none; font-size: .85em; font-variant-numeric: tabular-nums; color: var(--vscode-descriptionForeground); }
+
+@keyframes ux-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.8); } }
+@media (prefers-reduced-motion: reduce) {
+  .ux-run[data-state="working"] .ux-run-dot, .ux-strip-dot, .turn > .ux-run[data-state="working"]::after { animation: none; }
+  .ux-gcaret::before, .ux-run-caret::before, .ux-run-bar i { transition: none; }
+}

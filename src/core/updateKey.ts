@@ -14,4 +14,9 @@ export const UPDATE_PUBLIC_KEYS: readonly string[] = [
 MCowBQYDK2VwAyEA+w6DQhwPYEh2Liwrv6zx5RTGlcPZeUhoMsqquCg+jME=
 -----END PUBLIC KEY-----
 `,
+  // Mac build machine key for the 10.0.5.97 update server (private half: ~/.infraon-signing on that Mac).
+  `-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAFNw7WyIbGm4qGBulF+lmyOORupwhyxOHOsXw3I+TgD0=
+-----END PUBLIC KEY-----
+`,
 ];

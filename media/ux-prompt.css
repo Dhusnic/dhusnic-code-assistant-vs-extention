@@ -1,0 +1,41 @@
+/* ux-prompt.css: styles for media/ux-prompt.js (collapsed prompts, outline, stuck bar, hover actions, attachment row). Theme variables only. */
+.msg.user .ux-ptext { display: block; }
+.msg.user.ux-long.ux-collapsed .ux-ptext { max-height: calc(1.45em * 4); overflow: hidden; position: relative;
+  -webkit-mask-image: linear-gradient(to bottom, #000 60%, transparent); mask-image: linear-gradient(to bottom, #000 60%, transparent); }
+.msg.user.ux-has-outline.ux-collapsed .ux-ptext { display: none; }
+.msg.user.ux-has-outline:not(.ux-collapsed) .ux-outline { display: none; }
+.msg.user .ux-more { display: block; margin: 4px 0 0; font-size: 11.5px; padding: 0; background: none; border: 0; cursor: pointer; color: var(--vscode-textLink-foreground); }
+.msg.user .ux-more:hover { text-decoration: underline; }
+.msg.user .ux-more:focus-visible, .msg.user .ux-pact button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+
+.msg.user .ux-outline { white-space: normal; }
+.msg.user .ux-otitle { font-weight: 600; margin-bottom: 2px; }
+.msg.user .ux-olist { margin: 0; padding-left: 20px; opacity: .9; }
+.msg.user .ux-olist li { margin: 1px 0; }
+.msg.user .ux-omore { font-size: 11.5px; color: var(--vscode-descriptionForeground); margin-top: 2px; }
+
+/* Hover actions sit top-right; the Restore button (when present) moves left of them. */
+.msg.user .ux-pact { position: absolute; top: 4px; right: 4px; display: none; gap: 2px; white-space: nowrap; }
+.msg.user:hover .ux-pact, .msg.user:focus-within .ux-pact { display: flex; }
+.msg.user .ux-pact button { font-size: 11px; }
+.msg.user[data-ux-p] .restore { right: 104px; }
+.msg.user.mid[data-ux-p] .restore { right: 52px; }
+
+/* Stuck at the top of the log: one line only; click to jump back to the start of the turn. */
+.turn > .msg.user.ux-stuck { max-height: 2.4em; overflow: hidden; cursor: pointer; padding-top: 4px; padding-bottom: 4px; }
+.turn > .msg.user.ux-stuck .ux-ptext { display: block !important; max-height: 1.45em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  -webkit-mask-image: none; mask-image: none; }
+.turn > .msg.user.ux-stuck .ux-outline, .turn > .msg.user.ux-stuck .ux-more, .turn > .msg.user.ux-stuck .thumbs,
+.turn > .msg.user.ux-stuck .att, .turn > .msg.user.ux-stuck .ux-pact, .turn > .msg.user.ux-stuck .restore { display: none !important; }
+.turn > .msg.user.ux-stuck:hover { background: var(--vscode-list-hoverBackground); }
+
+/* Attachment row: one scrollable line of ellipsised chips; thumbnails are small squares that enlarge on click. */
+.msg.user .att { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
+.msg.user .att span { flex: 0 0 auto; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg.user .thumbs img { width: 56px; height: 56px; object-fit: cover; cursor: zoom-in; }
+.msg.user .thumbs img.ux-zoom { width: auto; height: auto; max-width: 100%; max-height: 40vh; object-fit: contain; cursor: zoom-out; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .msg.user .ux-pact { animation: ux-pfade .12s ease-out; }
+  @keyframes ux-pfade { from { opacity: 0; } to { opacity: 1; } }
+}
