@@ -38,10 +38,10 @@ export class TestingService implements vscode.Disposable {
     return connections;
   }
 
-  /** The URL the session's browser is on (the guard checks where typed secrets would go). */
-  currentUrl(sid: string): string | undefined {
+  /** Every address the session's browser shows, tabs and iframes included (the guard checks where typed secrets would go). */
+  openUrls(sid: string): string[] {
     const b = this.browsers.get(sid)?.session;
-    return b && !b.closed ? b.url : undefined;
+    return b && !b.closed ? b.openUrls() : [];
   }
 
   tools(sid: string): Tool[] {

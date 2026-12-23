@@ -620,7 +620,9 @@
     count.className = `badge${working ? ' live' : ''}`;
     btn.title = `${subs.length} sub-agent${subs.length === 1 ? '' : 's'} in this session${working ? ` · ${working} working` : ''}${waiting ? ' · one needs your approval' : ''}`;
     const line = $('activity');
-    const show = me && me.status !== 'idle';
+    // The live status ("Thinking…", step, clock, approval) is the strip above the composer (ux-steps.js); this top line
+    // only says what that strip cannot: that the agent is still queued behind others and has not started.
+    const show = me && me.status === 'queued';
     line.className = show ? `show st-${me.status}` : '';
     line.textContent = show ? `${STATUS_LABEL[me.status]}${me.activity ? ` · ${me.activity}` : ''}${me.startedAt ? ` · ${since(me.startedAt)}` : ''}` : '';
     renderSubBanner(me);

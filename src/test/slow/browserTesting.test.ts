@@ -157,6 +157,20 @@ describe('testing tools in a real browser', { skip: findBrowser() ? false : 'no 
     assert.match(notFound, /✘ Page HTTP 404/);
   });
 
+  it('records a flow as a Playwright draft with checked locators', async () => {
+    await run('browser_open', { url: `${base}/app.html`, wait_for: 'text=3 users', fresh: true });
+    await run('browser_act', { steps: [{ type: '#email', text: 'ann@example.com' }, { type: '#pw', text: 'right' }, { select: '#role', option: 'Admin' }, { check: '#remember' }, { click: 'text=Sign in' }, { wait_for_text: 'Welcome Ann' }, { click: '#nothing-here' }] });
+    const out = await run('browser_script', { action: 'generate', title: 'signs in' });
+    assert.match(out, /getByRole\("textbox", \{ name: "Email", exact: true \}\)\.fill\("ann@example\.com"\)/);
+    assert.match(out, /getByLabel\("Password", \{ exact: true \}\)\.fill\(process\.env\.TEST_PASSWORD!\)/);
+    assert.match(out, /getByRole\("combobox", \{ name: "Role", exact: true \}\)\.selectOption\(\{ label: "Admin" \}\)/);
+    assert.match(out, /getByRole\("checkbox", \{ name: "Remember me", exact: true \}\)\.check\(\)/);
+    assert.match(out, /getByRole\("button", \{ name: "Sign in", exact: true \}\)\.click\(\)/);
+    assert.match(out, /toContainText\("Welcome Ann"/);
+    assert.ok(!/nothing-here|"right"/.test(out), 'failed steps and passwords are left out');
+    assert.match(await run('browser_script', { action: 'clear' }), /cleared/);
+  });
+
   it('reads the data table and finds the value the UI shows wrong (UI vs API)', async () => {
     const out = await run('browser_open', { url: `${base}/app.html`, wait_for: 'text=3 users' });
     assert.match(out, /✔ No errors detected/);

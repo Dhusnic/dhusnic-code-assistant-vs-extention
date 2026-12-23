@@ -2,7 +2,7 @@
     "name": "infraon-code-assistant",
     "displayName": "Infraon Code Assistant",
     "description": "Agentic AI coding assistant powered by the company-hosted LLM",
-    "version": "0.38.2",
+    "version": "0.38.4",
     "publisher": "infraon",
     "engines": {
         "vscode": "^1.90.0"
@@ -590,6 +590,12 @@
                 "title": "Inline Completions",
                 "order": 2,
                 "properties": {
+                    "infraonAssistant.promptSuggestions.enabled": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "After a reply, suggest your likely next message, greyed out in the chat input (Tab to use it). Costs one small request per reply, sent only to the company LLM.",
+                        "order": 5
+                    },
                     "infraonAssistant.inlineCompletions.enabled": {
                         "type": "boolean",
                         "default": true,
@@ -1063,11 +1069,11 @@
         "format": "prettier --write",
         "format:check": "prettier --check",
         "typecheck": "tsc -p . --noEmit",
-        "test": "tsc -p . && node --test \"out/test/*.test.js\" && node --test --test-concurrency=1 \"out/test/slow/*.test.js\"",
-        "test:unit": "tsc -p . && node --test \"out/test/*.test.js\"",
-        "test:live": "tsc -p . && node --test --test-concurrency=1 \"out/test/live/*.test.js\"",
-        "test:slow": "tsc -p . && node --test --test-concurrency=1 \"out/test/slow/*.test.js\"",
-        "test:coverage": "tsc -p . && node --test --experimental-test-coverage --test-coverage-include=\"out/core/**\" --test-coverage-include=\"out/host/**\" \"out/test/*.test.js\"",
+        "test": "tsc -p . && node --test out/test/*.test.js && node --test --test-concurrency=1 out/test/slow/*.test.js",
+        "test:unit": "tsc -p . && node --test out/test/*.test.js",
+        "test:live": "tsc -p . && node --test --test-concurrency=1 out/test/live/*.test.js",
+        "test:slow": "tsc -p . && node --test --test-concurrency=1 out/test/slow/*.test.js",
+        "test:coverage": "tsc -p . && node --test --experimental-test-coverage --test-coverage-include=\"out/core/**\" --test-coverage-include=\"out/host/**\" out/test/*.test.js",
         "test:e2e": "npm run compile && node out/e2e/run.js",
         "eval": "tsc -p . && node out/eval/run.js",
         "e2e:build": "tsc -p . && node out/eval/buildProject.js"

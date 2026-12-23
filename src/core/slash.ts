@@ -29,6 +29,8 @@ export const COMMANDS: SlashCommand[] = [
   { name: 'audit', description: 'Open the log of commands, edits and approvals for this session' },
   { name: 'schedule', description: 'Create and manage scheduled tasks' },
   { name: 'qa', description: 'Test an app end to end in a real browser: flows, API failures, data correctness, mobile, audit — report saved to test-reports/', args: '<url, feature or what to test>' },
+  { name: 'automate', description: 'Write Playwright tests for a flow: record it in a real browser, add assertions, run them repeatedly and prove they can fail', args: '<url and flow to automate>' },
+  { name: 'testcases', description: 'Write manual test cases from a requirement, spec or feature into a CSV you can import into a test management tool', args: '<requirement, file or feature>' },
   { name: 'research', description: 'Deep research on the web: parallel researchers, cited report saved to research/', args: '<topic or question>' },
   { name: 'sources', description: 'List every web source used in this session (or `/sources save` to write them to a file)', args: '[save]' },
   { name: 'web', description: 'Web access status, search provider and cache (`/web key`, `/web clear-cache`)', args: '[key|clear-cache]' },
@@ -112,6 +114,39 @@ You have a real browser (browser_open, browser_act, browser_read, browser_networ
    Reply with the summary, the bug list and the report path. Do not fix anything unless I ask; offer to fix the bugs test-first and to turn the checks into automated regression tests in the project's own test framework.`;
 }
 
+/** The test-authoring workflow behind /automate. The rules exist because a test that was never run, or cannot fail, is worse than none. */
+export function automatePrompt(args: string): string {
+  return `Write Playwright tests for: ${args || '(nothing given: ask me with ask_user_question for the app URL, the flow to automate and how to log in, then continue)'}
+
+Track the steps with todo_write. Load the browser tools first (load_tools browser) if they are not available.
+
+1. Learn the project: the Playwright config, existing tests, page objects, fixtures, login setup, test-id attribute and npm scripts. Follow their language, folders and style. If Playwright is not set up, ask me before installing anything; prefer the installed browser (channel "chrome" or "msedge") to downloading one.
+2. Agree what must be true: list the scenarios (main path, invalid input, permission or error cases) each with its expected result, taken from the requirement or the code. If an expected result is unclear, ask me; do not assume that what the app does now is correct.
+3. Record each scenario: browser_script action=clear, drive it with browser_open and browser_act (use wait_for, wait_for_text and wait_url after important steps, as they become assertions), then browser_script action=generate. Confirm the outcome with browser_network or data_compare.
+4. Write the tests from the drafts, following step 1. Resolve every REVIEW note. Each test asserts the outcome (what the user sees and, where it matters, the request sent), is independent of the others, creates the data it needs with unique values and cleans it up. No fixed sleeps. Secrets come from environment variables.
+5. Check: browser_script action=check on every file you wrote; fix every error and justify any warning you keep.
+6. Run them: npx playwright test <files> --reporter=line. Then run again with --repeat-each=3; a test that fails even once is flaky, so find the cause.
+7. Prove each test can fail: temporarily break what it checks (page.route answering with an error or wrong data, or a wrong expected value when the request cannot be intercepted), confirm it fails for that reason, then remove the change and run it once more.
+
+8. If I ask for CI, add a pipeline in the repository's existing CI system (Azure Pipelines if there is none) that runs these tests on our own agents, takes secrets from the pipeline's secret variables, publishes JUnit results and uploads nothing elsewhere.
+
+Never make a test pass by weakening or deleting an assertion, skipping it, adding retries or forcing clicks. If it fails because the app is wrong, leave it failing and report the bug. Do not change application code without asking. Keep reports and traces local: add no cloud reporting or recording service.
+
+Reply with: the files; a table of scenario · result of the runs · seen failing (yes/no); environment variables to set; bugs found; and what is not covered.`;
+}
+
+/** The test-design workflow behind /testcases. A file, not an API call: nothing leaves the machine until a person imports it. */
+export function testCasesPrompt(args: string, today = new Date()): string {
+  return `Write manual test cases for: ${args || '(nothing given: ask me with ask_user_question for the requirement, spec file or feature)'}
+
+1. Read the requirement and the code that implements it. List each rule it states, quoting it. Where it is silent or contradicts the code, ask me; do not invent expected results.
+2. Design cases for every rule: main path, each validation and error message, boundaries (just below, at, just above), roles and permissions, empty and large data, interruption (refresh, back, double submit, lost network). One behaviour per case, no duplicates.
+3. Write test-cases/${today.toISOString().slice(0, 10)}-<short-slug>.csv in the Azure Test Plans import layout unless I name another tool: columns ID,Work Item Type,Title,Test Step,Step Action,Step Expected,Area Path,Assigned To,State. A case starts with a row holding "Test Case" and its title; each step follows on its own row with only Test Step, Step Action and Step Expected. Leave ID empty. Quote fields containing commas, quotes or line breaks. Put preconditions and test data in the first step. Use no real personal data or passwords.
+4. Check the file: every rule from step 1 is covered and every step has an expected result.
+
+Reply with the file path, a table of rule · case titles, the questions still open, and which cases are worth automating with /automate. Do not send anything to a test management system.`;
+}
+
 /** The deep-research workflow behind /research: plan, parallel researchers, cross-check, cited report on disk. */
 export function researchPrompt(args: string, today = new Date()): string {
   const date = today.toISOString().slice(0, 10);
@@ -192,6 +227,8 @@ export async function runSlash(p: ParsedSlash, api: SlashApi): Promise<boolean> 
     case 'fix': await api.send(fixPrompt(p.args), `/fix${p.args ? ` ${p.args}` : ''}`); break;
     case 'deploy': await api.send(deployPrompt(p.args), `/deploy${p.args ? ` ${p.args}` : ''}`); break;
     case 'qa': await api.send(qaPrompt(p.args), `/qa${p.args ? ` ${p.args}` : ''}`); break;
+    case 'automate': await api.send(automatePrompt(p.args), `/automate${p.args ? ` ${p.args}` : ''}`); break;
+    case 'testcases': await api.send(testCasesPrompt(p.args), `/testcases${p.args ? ` ${p.args}` : ''}`); break;
     case 'research': await api.send(researchPrompt(p.args), `/research${p.args ? ` ${p.args}` : ''}`); break;
     default: return false;
   }

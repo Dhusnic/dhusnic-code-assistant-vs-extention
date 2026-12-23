@@ -90,6 +90,7 @@ function writeUserSettings(userDataDir: string, gatewayUrl: string): void {
     'infraonAssistant.model': MODELS[0],
     'infraonAssistant.allowSelfSignedTls': true,
     'infraonAssistant.inlineCompletions.enabled': false,
+    'infraonAssistant.promptSuggestions.enabled': false,   // its request would consume a scripted reply
     'infraonAssistant.autoApprove': false,
     'security.workspace.trust.enabled': false,
     'telemetry.telemetryLevel': 'off',

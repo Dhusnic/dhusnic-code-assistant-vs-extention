@@ -23,7 +23,7 @@ import { ocrImage } from '../core/ocr';
 import { FsToolsOptions, createFsTools } from '../core/fstools';
 import { LlmConfig, LlmFn, listModels, streamChat, streamChatOnce } from '../core/llm';
 import { ProbeState, healthView, probeModel, shouldProbe } from '../core/modelHealth';
-import { SamplingOverride, resolveSampling, sanitizeOverride } from '../core/sampling';
+import { SamplingOverride, resolveSampling, sanitizeOverride, withSamplingFallback } from '../core/sampling';
 import { McpManager, ServerStatus, mcpConfigHash, parseMcpConfig } from '../core/mcp';
 import { filterFiles } from '../core/mentions';
 import { Effort, Mode, isEffort, isMode } from '../core/policy';
@@ -143,7 +143,7 @@ export class Hub {
       addKnownSecret: (v, k) => this.safety.addKnownSecret(v, k),
       vision: () => (this.web.visionModel() ? (dataUrl, q, signal) => this.web.describeImage(dataUrl, q, signal) : undefined),
     });
-    this.safety.testing = { currentUrl: (sid) => this.testing.currentUrl(sid) };
+    this.safety.testing = { openUrls: (sid) => this.testing.openUrls(sid) };
     this.policyReady = loadPolicy({ url: this.cfg.get<string>('policyUrl', '') || undefined, cacheFile: path.join(ctx.globalStorageUri.fsPath, 'policy-cache.json') }).then((r) => {
       this.policy = r.policy;
       for (const e of r.errors) { this.output.appendLine(`[policy] ${e}`); }
@@ -400,6 +400,8 @@ export class Hub {
 
   /** The LLM client for a session: usage is counted and secrets are masked before anything leaves this machine. */
   llmFor(sid: string): LlmFn { return this.safety.wrapLlm(sid, this.usage.wrap(streamChat, sid)); }
+  /** Like llmFor, for optional background calls: one attempt, because a retry would answer too late to matter. */
+  sideLlmFor(sid: string): LlmFn { return this.safety.wrapLlm(sid, this.usage.wrap(withSamplingFallback(streamChatOnce), sid)); }
 
   get routing(): RoutingConfig { return { ...this.cfg.get<RoutingConfig>('modelRouting', {}), ...this.policy.routing }; }
   /** Models that errored during an Auto turn, and until when Auto skips them. */
@@ -640,7 +642,8 @@ export class Hub {
     try { return t ? t.describe(args) : name; } catch { return name; }
   }
 
-  async llmConfig(model?: string, prompt = true): Promise<LlmConfig> {
+  /** `track`: false for background calls, so the context meter keeps following the model of the conversation. */
+  async llmConfig(model?: string, prompt = true, track = true): Promise<LlmConfig> {
     await this.policyReady;
     let apiKey = await this.ctx.secrets.get('infraonAssistant.apiKey');
     if (!apiKey && prompt) {
@@ -664,7 +667,7 @@ export class Hub {
       const w = this.contextWindows.get(chosen);
       this.output.appendLine(`[llm] ${chosen}: context window ${w ? `${w} tokens (reported by the gateway)` : 'not reported; using the Context Window setting'}`);
     }
-    this.lastModel = chosen;
+    if (track) { this.lastModel = chosen; }
     return cfg;
   }
 

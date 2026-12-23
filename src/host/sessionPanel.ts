@@ -8,6 +8,7 @@ import { AgentSnapshot, summarizeSession } from '../core/handoff';
 import { expandMentions } from '../core/mentions';
 import { ocrImage } from '../core/ocr';
 import { planAudio, planImage } from '../core/modelCaps';
+import { PromptSuggester, suggestNextPrompt } from '../core/promptSuggestion';
 import { audioBlock, transcribeAudio, validateAudio } from '../core/transcribe';
 import { clampMode } from '../core/centralPolicy';
 import { EFFORT_INFO, MODES, MODE_INFO, Mode, isEffort, isMode } from '../core/policy';
@@ -33,7 +34,7 @@ export async function openLink(raw: unknown): Promise<boolean> {
 }
 
 /** Add-on UI modules in media/ (ux-<name>.css + .js). Each decorates the log DOM on its own; see the header of each file. */
-const UX_MODULES = ['ux-prompt', 'ux-steps', 'ux-agents', 'ux-answer', 'ux-nav', 'ux-status'];
+const UX_MODULES = ['ux-prompt', 'ux-steps', 'ux-agents', 'ux-answer', 'ux-nav', 'ux-status', 'ux-suggest'];
 
 export class SessionPanel {
   focused: string;
@@ -46,6 +47,13 @@ export class SessionPanel {
   /** The terminal the IN/OUT box's run button types into; reused while it is open and in the same directory. */
   private runTerm?: vscode.Terminal;
   private runTermCwd = '';
+  /** The greyed next-prompt suggestion in the input box (core/promptSuggestion.ts). */
+  private readonly suggester = new PromptSuggester({
+    generate: (signal) => this.suggest(signal),
+    show: () => this.postSuggestion(),
+    clear: () => this.postSuggestion(),
+    onError: (e) => this.hub.output.appendLine(`[suggestion] ${e instanceof Error ? e.message : String(e)}`),
+  });
 
   constructor(private hub: Hub, readonly panel: vscode.WebviewPanel, readonly sid: string, private prefill?: string, private skillsView?: 'list' | 'new' | 'ai') {
     this.focused = hub.manager.session(sid).main().id;
@@ -57,7 +65,9 @@ export class SessionPanel {
     hub.skillListeners.add(onSkills);
     this.followBranch();
     const folders = vscode.workspace.onDidChangeWorkspaceFolders(() => this.followBranch());
-    panel.onDidDispose(() => { clearTimeout(this.headerTimer); this.branchSub?.dispose(); folders.dispose(); hub.skillListeners.delete(onSkills); hub.panelClosed(sid); });
+    const views = panel.onDidChangeViewState(() => { if (panel.visible) { this.suggester.becameVisible(); } });
+    const settings = vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('infraonAssistant.promptSuggestions') && !this.suggestionsOn) { this.suggester.reset(); } });
+    panel.onDidDispose(() => { this.suggester.reset(); views.dispose(); settings.dispose(); clearTimeout(this.headerTimer); this.branchSub?.dispose(); folders.dispose(); hub.skillListeners.delete(onSkills); hub.panelClosed(sid); });
     this.refreshTitle();
   }
 
@@ -82,9 +92,31 @@ export class SessionPanel {
 
   onAgentEvent(aid: string, ev: UiEvent): void {
     if (ev.type === 'end') { this.refreshHeader(); }
+    if (aid === this.mainId) {
+      if (ev.type === 'userMsg' || ev.type === 'start' || ev.type === 'rewound') { this.suggester.reset(); }
+      else if (ev.type === 'end' && this.suggestionsOn) { this.suggester.turnEnded(this.panel.visible); }
+    }
     if (aid === this.focused) {
       this.post(ev.type === 'agentSettings' ? { type: 'state', state: this.uiState() } : ev);
     }
+  }
+
+  private get suggestionsOn(): boolean { return this.hub.cfg.get<boolean>('promptSuggestions.enabled', true); }
+
+  /** Only the main conversation has an input box; a sub-agent view must not show its suggestion. */
+  private postSuggestion(): void {
+    this.post({ type: 'suggestion', text: this.focused === this.mainId ? this.suggester.current : '' });
+  }
+
+  /** One small request on the summary model; nothing after a stopped or failed turn, or while agents still work. */
+  private async suggest(signal: AbortSignal): Promise<string> {
+    const s = this.mgr.sessions.get(this.sid);
+    if (!s || !this.suggestionsOn) { return ''; }
+    const rt = s.main();
+    if (rt.status !== 'idle' || rt.cancelled || rt.userQueue.length || [...s.agents.values()].some((a) => a.busy)) { return ''; }
+    const cfg = await this.hub.llmConfig(this.hub.routeModel('summary', rt.settings.model), false, false);
+    const text = await suggestNextPrompt(this.hub.sideLlmFor(this.sid), cfg, rt.agent.exportState().history, signal);
+    return this.hub.safety.vault(this.sid).restore(text);
   }
 
   /** Branch name and pending-review count; the git and review code loads shortly after the tab opens. */
@@ -144,6 +176,7 @@ export class SessionPanel {
     const { events, view, queue } = this.mgr.transcript(this.sid, this.focused);
     const bookmarks = this.mgr.agent(this.sid, this.focused).bookmarks;
     this.post({ type: 'replay', agentId: this.focused, events, view, bookmarks, queue, state: this.uiState() });
+    this.postSuggestion();
     this.refreshAgents();
   }
 

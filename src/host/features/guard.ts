@@ -51,7 +51,7 @@ export class SafetyCenter {
   /** Set by the hub: the effective web policy, and the sites the user approved per session. */
   web?: { policy(): WebPolicy; approved(sid: string): Set<string> };
   /** Set by the hub: the page the session's test browser is on. */
-  testing?: { currentUrl(sid: string): string | undefined };
+  testing?: { openUrls(sid: string): string[] };
 
   constructor(private host: GuardHost) {}
 
@@ -240,7 +240,10 @@ export class SafetyCenter {
         if (tool && NETWORK_TOOLS.has(tool) && vault.hasUnknownPlaceholder(JSON.stringify(args))) { throw new Error('Refused: these arguments contain a masked secret.'); }
         // Testing a local or intranet app may need a real token or password; an internet host never gets one.
         if (tool && TEST_NETWORK_TOOLS.has(tool) && JSON.stringify(restored) !== JSON.stringify(args)) {
-          const problem = secretTargetProblem(tool, args, this.testing?.currentUrl(isSub ? `${sid}#${aid}` : sid), this.web?.policy().allowPrivateHosts ?? []);
+          const allowed = this.web?.policy().allowPrivateHosts ?? [];
+          // Any tab or iframe could receive the text, so one public address among them is enough to refuse.
+          const open: Array<string | undefined> = this.testing?.openUrls(isSub ? `${sid}#${aid}` : sid) ?? [];
+          const problem = (open.length ? open : [undefined]).map((u) => secretTargetProblem(tool, args, u, allowed)).find(Boolean);
           if (problem) { throw new Error(problem); }
         }
         return restored;

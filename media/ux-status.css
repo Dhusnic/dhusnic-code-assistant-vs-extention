@@ -1,10 +1,10 @@
 /* ux-status styles: header pill/meter/menu, approval polish, placeholder, density + font-size variables.
  * Only --vscode-* colours; forced-colors and high-contrast fall back to borders; motion is dropped when reduced.
  * Other modules may use --uxs-gap, --uxs-pad-y, --uxs-row-h, --uxs-line and --uxs-font-size. */
-body { --uxs-gap: 12px; --uxs-pad-y: 4px; --uxs-row-h: 28px; --uxs-line: 1.5; }
-body.uxs-density-compact { --uxs-gap: 6px; --uxs-pad-y: 2px; --uxs-row-h: 22px; --uxs-line: 1.35; }
-body.uxs-density-comfortable { --uxs-gap: 12px; --uxs-pad-y: 4px; --uxs-row-h: 28px; --uxs-line: 1.5; }
-body.uxs-density-spacious { --uxs-gap: 18px; --uxs-pad-y: 7px; --uxs-row-h: 34px; --uxs-line: 1.65; }
+body { --uxs-gap: 12px; --uxs-pad-y: 0px; --uxs-row-h: 14px; --uxs-line: 1.5; }
+body.uxs-density-compact { --uxs-gap: 6px; --uxs-pad-y: 0px; --uxs-row-h: 12px; --uxs-line: 1.35; }
+body.uxs-density-comfortable { --uxs-gap: 12px; --uxs-pad-y: 0px; --uxs-row-h: 14px; --uxs-line: 1.5; }
+body.uxs-density-spacious { --uxs-gap: 18px; --uxs-pad-y: 2px; --uxs-row-h: 20px; --uxs-line: 1.65; }
 body.session #log .msg { margin-block: var(--uxs-gap); line-height: var(--uxs-line); }
 body.session #log details.tool > summary { padding-block: var(--uxs-pad-y); min-height: var(--uxs-row-h); box-sizing: border-box; }
 body.uxs-font #log, body.uxs-font #composer textarea { font-size: var(--uxs-font-size); }
