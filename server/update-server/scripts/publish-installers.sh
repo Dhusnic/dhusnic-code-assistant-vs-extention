@@ -8,8 +8,7 @@ V="$(pkg_version)"
 [ -f "infraon-code-assistant-$V.vsix" ] || die "build the package first: infraon-code-assistant-$V.vsix is missing (run publish-release.sh or vsce package)"
 node scripts/build-installers.js >/dev/null
 ZIPS=(InfraonCodeAssistant-Installer-$V.zip InfraonCodeAssistant-Mac-Installer-$V.zip InfraonCodeAssistant-Linux-Installer-$V.zip)
-rscp "${ZIPS[@]}" "$REMOTE_DOWNLOADS/"
-rssh "chmod 644 $REMOTE_DOWNLOADS/*"
+for z in "${ZIPS[@]}"; do rput "$z" "$REMOTE_DOWNLOADS"; done
 for z in "${ZIPS[@]}"; do
   [ "$(curl -s -o /dev/null -w '%{http_code}' -m 10 "$BASE_URL/downloads/$z")" = 200 ] || die "$z is not served"
   echo "$BASE_URL/downloads/$z"

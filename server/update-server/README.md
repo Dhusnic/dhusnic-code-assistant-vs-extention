@@ -1,21 +1,36 @@
 # Infraon update server
 
-A dependency-free Rust server (std only) that serves what the VS Code extension needs from one machine:
+A dependency-free Rust server (std only, one ~400 KB binary) that serves what the VS Code extension needs from one machine:
 
 | URL | Serves |
 |---|---|
 | `/infraon-assistant/updates/latest.json` | the signed update manifest |
 | `/infraon-assistant/updates/<name>.vsix` | the packages named in the manifest |
 | `/infraon-assistant/downloads/<name>.zip` | first-install zips (Windows, Mac, Linux) |
-| `/healthz` | `ok` |
+| `/healthz` | `ok` (liveness) |
+| `/metrics` | Prometheus counters: requests, status classes, bytes, active/rejected connections |
 
 It is read-only, accepts only those file types and safe file names, keeps nothing in memory, and needs no restart to publish: copy the `.vsix`, then `latest.json`, and clients see them. The extension verifies every release with an ed25519 signature, so the connection need not be trusted. The extension's `infraonAssistant.updateUrl` defaults to `http://10.0.5.97:8787/infraon-assistant/updates/latest.json`.
 
+## Robustness and scale
+
+- **Bounded:** a fixed pool of worker threads (default 2 x CPUs) takes connections from a bounded queue. A full queue answers `503` + `Retry-After` immediately instead of growing memory.
+- **Slow or hostile clients:** idle, header and write timeouts, an 8 KB line limit, 64 headers max, no request bodies, and a strict file-name whitelist. A panic costs one connection, not the process.
+- **Efficient:** keep-alive, `ETag`/`304` for `latest.json` (the extension re-checks every 4 hours), `Range` so an interrupted package download resumes, `sendfile` for whole files, immutable cache headers on versioned `.vsix` so a proxy or CDN can sit in front.
+- **Operable:** graceful shutdown on SIGTERM (finishes in-flight downloads), access log to journald, `/metrics`, systemd hardening and resource limits, automatic rollback if a new binary is unhealthy, atomic uploads (a client never sees a half-written file).
+- **Scaling further:** one instance serves thousands of checks per second on a small VM. Beyond that, put nginx or a CDN in front (the cache headers allow it) or run several instances behind a load balancer; they share nothing, only the two directories (copy releases to each, or mount shared storage).
+
+Settings are flags or environment variables; run `infraon-update-server --help` for the list (`--workers`, `--queue`, timeouts, `--quiet`).
+
 ```
 server/update-server/
-  Cargo.toml  Cargo.lock  src/main.rs     the server
+  Cargo.toml  Cargo.lock
+  src/lib.rs  design overview          src/config.rs   settings and validation
+  src/http.rs request parser, responses  src/files.rs    routes, name whitelist, ETag, Range
+  src/server.rs worker pool, shutdown  src/metrics.rs  counters
+  src/main.rs entry point, signals     tests/serve.rs  end-to-end tests over real sockets
   scripts/
-    deploy-server.sh       install or update the SERVER on the machine (build there, systemd, firewall, health check)
+    deploy-server.sh       install or update the SERVER (tests, build there, systemd, firewall, health check, rollback)
     publish-release.sh     publish one new EXTENSION version (build, sign, upload .vsix then latest.json)
     set-version.sh         change only the extension's version number
     publish-installers.sh  build and upload the three first-install zips
@@ -52,5 +67,5 @@ Binary `/usr/local/bin/infraon-update-server`, source `/opt/infraon-update-serve
 ## Build and test locally
 
 ```sh
-cd server/update-server && cargo test && cargo run -- --dir ./updates --downloads-dir ./downloads --listen 127.0.0.1:8787
+cd server/update-server && cargo test && cargo clippy --all-targets && cargo run -- --dir ./updates --downloads-dir ./downloads --listen 127.0.0.1:8787
 ```

@@ -41,9 +41,8 @@ args=(--vsix "$VSIX" --out "$OUT" --key "$KEY")
 node scripts/sign-update.js "${args[@]}"
 
 echo "==> uploading to $HOST"
-rscp "$OUT/$(basename "$VSIX")" "$REMOTE_UPDATES/"
-rscp "$OUT/latest.json" "$REMOTE_UPDATES/"
-rssh "chmod 644 $REMOTE_UPDATES/*"
+rput "$OUT/$(basename "$VSIX")" "$REMOTE_UPDATES"
+rput "$OUT/latest.json" "$REMOTE_UPDATES"
 
 LIVE="$(curl -s -m 5 "$BASE_URL/updates/latest.json" | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version")"
 EXPECT="$(node -p "JSON.parse(require('fs').readFileSync('$OUT/latest.json','utf8')).version")"

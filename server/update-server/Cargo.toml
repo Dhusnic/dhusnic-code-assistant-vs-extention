@@ -1,8 +1,16 @@
 [package]
 name = "infraon-update-server"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Light-weight, dependency-free static update server for the Infraon Code Assistant VS Code extension"
+
+[lib]
+name = "infraon_update_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "infraon-update-server"
+path = "src/main.rs"
 
 [dependencies]
 
@@ -10,4 +18,4 @@ description = "Light-weight, dependency-free static update server for the Infrao
 opt-level = "s"
 lto = true
 strip = true
-panic = "abort"
+# panic = "unwind" (default): a bug while serving one connection is caught and costs that connection only.

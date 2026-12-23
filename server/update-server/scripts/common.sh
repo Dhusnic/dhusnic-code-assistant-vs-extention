@@ -25,12 +25,21 @@ die() { echo "error: $*" >&2; exit 1; }
 # rssh <command>      run a command on the server
 # rscp <file>... <remote dir>   copy files to the server
 if [ -n "${INFRAON_SSH_PASSWORD:-}" ]; then
-  rssh() { "$HERE/rx.exp" ssh "$RUSER@$HOST" "$@" | grep -v -e '^spawn ' -e "password:" || true; }
+  # expect exits with the remote command's status; keep it (a pipe to grep would hide it).
+  rssh() { local out rc=0; out="$("$HERE/rx.exp" ssh "$RUSER@$HOST" "$@")" || rc=$?; printf '%s\n' "$out" | grep -v -e '^spawn ' -e 'password:' || true; return $rc; }
   rscp() { local dest="${*: -1}"; local n=$(($# - 1)); "$HERE/rx.exp" scp "${@:1:$n}" "$RUSER@$HOST:$dest" >/dev/null; }
 else
   rssh() { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$RUSER@$HOST" "$@"; }
   rscp() { local dest="${*: -1}"; local n=$(($# - 1)); scp -o BatchMode=yes -o StrictHostKeyChecking=accept-new "${@:1:$n}" "$RUSER@$HOST:$dest" >/dev/null; }
 fi
+
+# rput <local file> <remote dir>   upload atomically: write ".<name>.part" then rename, so a client can never
+# download a half-written file (the server never serves names starting with a dot).
+rput() {
+  local f="$1" dir="$2" n; n="$(basename "$1")"
+  rscp "$f" "$dir/.$n.part"
+  rssh "chmod 644 '$dir/.$n.part' && mv -f '$dir/.$n.part' '$dir/$n'"
+}
 
 pkg_version() { node -p "require('$REPO/package.json').version"; }
 
