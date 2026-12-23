@@ -6,8 +6,9 @@ import { checkResponse, httpRequest, leakedInternals, maskHeaders, parseJsonBody
 import { BrowserSession, DEVICES, FAIL_REASONS, MockRule, NETWORK_PRESETS, shortUrl } from './browser';
 import { compareRows, formatCompare, formatRules, getPath, parseCsv, Row, toRows, validateRows } from './data';
 import { DbConnection, runQuery } from './db';
+import { formatFindings, lintPlaywright, RecordedStep, renderPlaywright } from './playwright';
 
-export const BROWSER_TOOL_NAMES = ['browser_open', 'browser_act', 'browser_read', 'browser_network', 'browser_simulate', 'browser_screenshot', 'browser_audit', 'browser_close'];
+export const BROWSER_TOOL_NAMES = ['browser_open', 'browser_act', 'browser_read', 'browser_network', 'browser_simulate', 'browser_screenshot', 'browser_audit', 'browser_script', 'browser_close'];
 export const TESTING_TOOL_NAMES = [...BROWSER_TOOL_NAMES, 'api_test', 'data_compare', 'db_query'];
 /** Testing tools that contact a server named in their arguments (secrets are only restored for private hosts). */
 export const TEST_NETWORK_TOOLS = new Set(['browser_open', 'browser_act', 'api_test', 'data_compare']);
@@ -90,6 +91,7 @@ export function createTestingTools(deps: TestingDeps): Tool[] {
     let snap: Awaited<ReturnType<BrowserSession['snapshot']>> | undefined;
     try { snap = await b.snapshot(); } catch (e: any) { out.push(`(Could not read the page: ${e.message})`); }
     if (snap) { out.push(`Now at: ${shortUrl(snap.url, 200)}${snap.title ? ` — "${snap.title}"` : ''}`); }
+    if (b.tabs.length > 1) { out.push(`Tabs: ${b.tabs.map((t) => `${t.n}${t.current ? ' (current)' : ''} ${shortUrl(t.url, 80)}`).join(' · ')}`); }
     out.push(`Network: ${b.summary(since)}${b.network !== 'none' ? ` · network: ${b.network}` : ''}${b.mockRules.length ? ` · ${b.mockRules.length} simulation rule(s) active` : ''}`);
     const problems = b.problems(since);
     // An image whose request already failed is reported once, by the network line; this catches the rest (bad data, decode errors).
@@ -131,6 +133,7 @@ export function createTestingTools(deps: TestingDeps): Tool[] {
       if (Object.keys(headers).length) { await b.setHeaders(headers); }
       const cookies = arr(a.cookies).filter((c) => c?.name).map((c) => ({ name: String(c.name), value: String(c.value ?? ''), url: String(c.url ?? url) }));
       if (cookies.length) { await b.setCookies(cookies); }
+      if (Object.keys(headers).length || cookies.length) { b.record({ kind: 'note', text: 'headers or cookies were set by hand: use storageState or a fixture' }); }
       const since = b.mark();
       const r = await b.open(url, timeoutMs);
       let waitNote = '';
@@ -138,6 +141,9 @@ export function createTestingTools(deps: TestingDeps): Tool[] {
         try { await b.waitFor({ selector: str(a.wait_for) }, Math.max(2000, timeoutMs - r.ms)); await b.idle(3000); } catch (e: any) { waitNote = `\n✘ ${e.message}`; }
       }
       const doc = b.net.filter((x) => x.seq > since && x.document).pop();
+      if (!r.error || doc?.status) {
+        b.record({ kind: 'goto', url, viewport: b.viewport });
+      }
       const header = r.error && !doc?.status
         ? `✘ PAGE FAILED TO LOAD: ${url}\nReason: ${r.error}${/CONNECTION_REFUSED/.test(r.error) ? ' — nothing is listening at that address (is the dev server running?)' : /UNSAFE_PORT/.test(r.error) ? ' — browsers refuse this port as unsafe; run the app on another port (e.g. 3000, 8080)' : /NAME_NOT_RESOLVED/.test(r.error) ? ' — the host name does not resolve (DNS)' : /CERT|SSL/.test(r.error) ? ' — TLS certificate problem (set testing.ignoreHttpsErrors for internal test servers)' : /TIMED_OUT|did not fire/.test(r.error) ? ' — the page or one of its resources did not finish loading in time' : ''}`
         : `Opened ${url}${doc?.status ? ` (HTTP ${doc.status})` : ''} in ${(r.ms / 1000).toFixed(2)} s${r.error ? ` — ⚠ ${r.error}` : ''}${waitNote}`;
@@ -153,6 +159,8 @@ export function createTestingTools(deps: TestingDeps): Tool[] {
 {"select": sel, "option": "value or visible text"} {"check": sel} {"uncheck": sel} {"upload": sel, "files": ["relative/path"]}
 {"scroll": "top" | "bottom" | sel} {"navigate": url} {"back": true} {"forward": true} {"reload": true}
 {"wait_for": sel} {"wait_for_text": "…"} {"wait_gone": sel} {"wait_url": "part of URL"} {"wait_ms": 500}
+{"switch_tab": number or "part of URL/title"} {"close_tab": true} (a tab the page opens becomes the current one)
+Elements inside iframes are found too; when ambiguous use "frame=<iframe selector> >> <selector>".
 ${SELECTOR_HELP}`, {
       steps: { type: 'array', items: { type: 'object' }, description: 'The steps, e.g. [{"type":"label=Email","text":"a@b.com"},{"type":"label=Password","text":"x"},{"click":"text=Sign in"},{"wait_url":"/dashboard"}]' },
       timeout_seconds: { type: 'number', description: 'Timeout for each wait step (default 10).' },
@@ -169,8 +177,7 @@ ${SELECTOR_HELP}`, {
       let failed: string | undefined;
       for (const [i, s] of steps.entries()) {
         try {
-          done.push(`${i + 1}. ${await step(b, s, waitMs, ctx)}`);
-          await b.idle(1500, 300);
+          done.push(`${i + 1}. ${await recordedStep(b, s, waitMs, ctx)}`);
         } catch (e: any) { failed = `${i + 1}. ✘ ${e.message ?? e}`; break; }
       }
       await b.idle(4000);
@@ -178,6 +185,48 @@ ${SELECTOR_HELP}`, {
       return pageReport(b, since, { header, text: a.show_text !== false });
     },
   };
+
+  /** Runs a step and, when it worked, records it for browser_script. The element is described before the action. */
+  async function recordedStep(b: BrowserSession, s: any, waitMs: number, ctx: ToolCtx): Promise<string> {
+    const sel = s?.click ?? s?.double_click ?? s?.right_click ?? s?.hover ?? s?.type ?? s?.fill ?? s?.select ?? s?.check ?? s?.uncheck ?? s?.upload ?? s?.wait_gone;
+    let target = sel === undefined ? undefined : await b.locator(String(sel), s.wait_gone !== undefined);
+    const dialogs = b.dialogs.length;
+    const before = new Set(b.tabs.map((t) => t.n));
+    const tab = b.tabs.find((t) => t.current)?.n;
+    let result = await step(b, s, waitMs, ctx);
+    await b.idle(1500, 300);
+    if (s.wait_for !== undefined) { target = await b.locator(String(s.wait_for), true); }
+    // The step happened in the tab that was current before it, even when it closed that tab.
+    const add = (r: RecordedStep) => b.record({ tab, ...r });
+    if (target) {
+      const box = target.type === 'checkbox' || target.type === 'radio';
+      if (s.click !== undefined) { add({ kind: box ? (target.checked && target.type === 'checkbox' ? 'uncheck' : 'check') : 'click', target }); }
+      else if (s.double_click !== undefined) { add({ kind: 'dblclick', target }); }
+      else if (s.right_click !== undefined) { add({ kind: 'rightclick', target }); }
+      else if (s.hover !== undefined) { add({ kind: 'hover', target }); }
+      else if (s.type !== undefined) { add({ kind: s.clear === false ? 'append' : 'fill', target, value: String(s.text ?? '') }); }
+      else if (s.fill !== undefined) { add({ kind: 'fill', target, value: String(s.text ?? s.value ?? '') }); }
+      else if (s.select !== undefined) { add({ kind: 'select', target, value: /^selected "(.*)" in /s.exec(result)?.[1] ?? String(s.option ?? s.value ?? '') }); }
+      else if (s.check !== undefined) { add({ kind: 'check', target }); }
+      else if (s.uncheck !== undefined) { add({ kind: 'uncheck', target }); }
+      else if (s.upload !== undefined) { add({ kind: 'upload', target, files: arr(s.files).map(String) }); }
+      else if (s.wait_for !== undefined) { add({ kind: 'visible', target }); }
+      else if (s.wait_gone !== undefined) { add({ kind: 'hidden', target }); }
+    } else if (s.press !== undefined) { add({ kind: 'press', key: String(s.press) }); }
+    else if (s.navigate !== undefined) { add({ kind: 'goto', url: normalizeTestUrl(String(s.navigate), ctx.root), viewport: b.viewport }); }
+    else if (s.back || s.forward || s.reload) { add({ kind: 'history', action: s.back ? 'back' : s.forward ? 'forward' : 'reload' }); }
+    else if (s.wait_for_text !== undefined) { add({ kind: 'text', text: String(s.wait_for_text), ...(await b.textFrame(String(s.wait_for_text))) }); }
+    else if (s.close_tab) { add({ kind: 'closeTab' }); }
+    else if (s.wait_url !== undefined) { add({ kind: 'url', part: String(s.wait_url) }); }
+    if (b.dialogs.length > dialogs) { add({ kind: 'dialog' }); }
+    const opened = b.tabs.filter((t) => !before.has(t.n)).pop();
+    if (opened) {
+      await b.switchTab(opened.n);
+      b.record({ kind: 'popup' });
+      result += ` → it opened a new tab (tab ${opened.n}), now current`;
+    }
+    return result;
+  }
 
   async function step(b: BrowserSession, s: any, waitMs: number, ctx: ToolCtx): Promise<string> {
     if (!s || typeof s !== 'object') { throw new Error('Each step must be an object such as {"click": "text=Save"}.'); }
@@ -192,7 +241,8 @@ ${SELECTOR_HELP}`, {
     if (s.check !== undefined || s.uncheck !== undefined) {
       const sel = String(s.check ?? s.uncheck);
       const want = s.check !== undefined;
-      const state = await b.evaluate(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); return e ? !!(e.checked ?? e.getAttribute('aria-checked') === 'true') : null; })()`).catch(() => null);
+      const attrs = await b.read(sel, 'attributes').catch(() => undefined);
+      const state = (await b.locator(sel))?.checked ?? (attrs?.['aria-checked'] === undefined ? null : attrs['aria-checked'] === 'true');
       if (state === want) { return `${sel} was already ${want ? 'checked' : 'unchecked'}`; }
       return b.click(sel);
     }
@@ -210,6 +260,8 @@ ${SELECTOR_HELP}`, {
     if (s.wait_for_text !== undefined) { await b.waitFor({ text: String(s.wait_for_text) }, waitMs); return `text "${s.wait_for_text}" appeared`; }
     if (s.wait_gone !== undefined) { await b.waitFor({ gone: String(s.wait_gone) }, waitMs); return `${s.wait_gone} disappeared`; }
     if (s.wait_url !== undefined) { await b.waitFor({ urlContains: String(s.wait_url) }, waitMs); return `URL contains "${s.wait_url}"`; }
+    if (s.switch_tab !== undefined) { return b.switchTab(s.switch_tab); }
+    if (s.close_tab) { return b.closeTab(); }
     if (s.wait_ms !== undefined) { return b.waitFor({ ms: num(s.wait_ms, 500, 0, 60_000) }); }
     throw new Error(`Unknown step ${JSON.stringify(s).slice(0, 80)}. Use click, type, press, select, check, upload, scroll, navigate, back, reload or a wait_* step.`);
   }
@@ -315,8 +367,10 @@ block: URL patterns that never load (a failing CDN, analytics, a script).`, {
     describe: (a) => (a.clear ? 'Clear failure simulation' : `Simulate: ${[...arr(a.rules).map((r) => `${r?.action ?? 'fail'} ${r?.match ?? ''}`), a.network ? `network ${a.network}` : '', arr(a.block).length ? `block ${arr(a.block).join(', ')}` : ''].filter(Boolean).join('; ')}`),
     async run(a) {
       const b = (await deps.browser(true))!;
+      const recordSimulation = () => b.record({ kind: 'route', rules: b.mockRules.map(({ hits: _hits, ...r }) => r), network: b.network, block: [...b.blockedPatterns] });
       if (a.clear) {
         await b.setRules([]); await b.setNetwork('none'); await b.setBlocked([]);
+        recordSimulation();
         return 'All simulation cleared: requests go to the real server on a normal network.';
       }
       const out: string[] = [];
@@ -334,6 +388,7 @@ block: URL patterns that never load (a failing CDN, analytics, a script).`, {
       if (a.network) { await b.setNetwork(str(a.network)); out.push(`Network: ${str(a.network)}`); }
       if (a.block !== undefined) { const p = arr(a.block).map(String); await b.setBlocked(p); out.push(p.length ? `Blocked: ${p.join(', ')}` : 'Nothing blocked.'); }
       if (!out.length) { return `Nothing changed. Current: ${b.mockRules.length} rule(s), network ${b.network}.`; }
+      recordSimulation();
       out.push('Now open or reload the page (browser_open / browser_act reload) and check how the app handles it.');
       return out.join('\n');
     },
@@ -389,6 +444,50 @@ block: URL patterns that never load (a failing CDN, analytics, a script).`, {
       const all = b.problems(b.pageStart);
       out.push(all.length ? `Problems on this page (${all.length}):\n${all.join('\n')}` : 'No JavaScript, console or network problems so far.');
       return out.join('\n');
+    },
+  };
+
+  const browserScript: Tool = {
+    kind: 'read',
+    spec: fnSpec('browser_script', `Write reliable Playwright tests. action=
+- generate: a draft spec of the browser_open/browser_act steps that succeeded, with locators checked on the live page and secrets replaced by environment variables. Call it before browser_close.
+- check: scan spec files for flaky or empty-test patterns (sleeps, missing await or assertions, brittle locators, secrets).
+- clear: forget the recorded steps, before recording the next flow.`, {
+      action: { type: 'string', enum: ['generate', 'check', 'clear'] },
+      title: { type: 'string', description: 'generate: the test name, saying the expected behaviour.' },
+      files: { type: 'array', items: { type: 'string' }, description: 'check: workspace spec files (*.spec.ts, *.test.js, …).' },
+    }, ['action']),
+    describe: (a) => (str(a.action) === 'check' ? `Check tests: ${arr(a.files).map(String).join(', ')}` : str(a.action) === 'clear' ? 'Clear recorded steps' : 'Generate Playwright draft'),
+    async run(a, ctx) {
+      if (str(a.action) === 'check') {
+        const files = arr(a.files).map(String);
+        if (!files.length) { throw new Error('files is required for action=check.'); }
+        const out: string[] = [];
+        for (const f of files) {
+          const abs = path.resolve(ctx.root, f);
+          const rel = path.relative(ctx.root, abs);
+          if (rel.startsWith('..') || path.isAbsolute(rel)) { throw new Error(`${f} is outside the workspace.`); }
+          if (!/\.(spec|test|e2e)\.[cm]?[jt]sx?$/i.test(abs)) { throw new Error(`${f} is not a test file (*.spec.ts, *.test.js, …).`); }
+          out.push(formatFindings(f, lintPlaywright(await fs.readFile(abs, 'utf8'))));
+        }
+        return out.join('\n');
+      }
+      const b = await need();
+      if (str(a.action) === 'clear') {
+        b.recorded.length = 0;
+        // Simulation that is still on belongs to the next recording too.
+        if (b.mockRules.length || b.network !== 'none' || b.blockedPatterns.length) { b.record({ kind: 'route', rules: b.mockRules.map(({ hits: _hits, ...r }) => r), network: b.network, block: [...b.blockedPatterns] }); }
+        return 'Recorded steps cleared.';
+      }
+      if (!b.recorded.length) { return 'Nothing is recorded yet: drive the flow with browser_open and browser_act first.'; }
+      const d = renderPlaywright(b.recorded, str(a.title) || undefined);
+      return [
+        `Draft from ${b.recorded.length} recorded step(s): ${d.assertions} assertion(s), ${d.review} REVIEW note(s). It has not been run.`,
+        d.origin ? `Paths are relative: set use.baseURL to ${d.origin} in the Playwright config.` : '',
+        d.env.length ? `Set these environment variables (never write their values into files): ${d.env.join(', ')}` : '',
+        untrusted('page_content', b.url, d.code),
+        UNTRUSTED_NOTE,
+      ].filter(Boolean).join('\n');
     },
   };
 
@@ -592,5 +691,5 @@ Any source can take "path" (e.g. "data.items") to pick the list out of a larger 
     },
   };
 
-  return [browserOpen, browserAct, browserRead, browserNetwork, browserSimulate, browserScreenshot, browserAudit, browserClose, apiTest, dataCompare, dbQuery];
+  return [browserOpen, browserAct, browserRead, browserNetwork, browserSimulate, browserScreenshot, browserAudit, browserScript, browserClose, apiTest, dataCompare, dbQuery];
 }

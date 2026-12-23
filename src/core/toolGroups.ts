@@ -1,8 +1,8 @@
 /**
  * Deferred tool groups: tools most turns never use are left out of the request until the model asks for them.
  *
- * Every tool definition is re-sent with every request, so a large, rarely used set (the eight browser tools are about
- * 2,600 tokens) costs that much on every step of every turn. A
+ * Every tool definition is re-sent with every request, so a large, rarely used set (eight browser tools were about
+ * 2,600 tokens before browser_script was added) costs that much on every step of every turn. A
  * tool with a `group` is deferred: its spec is not sent, and a small `load_tools` tool lists each deferred group with
  * a one-line description and the names of its tools, so the model still knows what exists and loads a group in one
  * call when the task needs it. From the next request on the group's specs are sent as usual.

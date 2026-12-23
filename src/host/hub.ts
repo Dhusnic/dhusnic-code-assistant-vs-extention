@@ -143,7 +143,7 @@ export class Hub {
       addKnownSecret: (v, k) => this.safety.addKnownSecret(v, k),
       vision: () => (this.web.visionModel() ? (dataUrl, q, signal) => this.web.describeImage(dataUrl, q, signal) : undefined),
     });
-    this.safety.testing = { currentUrl: (sid) => this.testing.currentUrl(sid) };
+    this.safety.testing = { openUrls: (sid) => this.testing.openUrls(sid) };
     this.policyReady = loadPolicy({ url: this.cfg.get<string>('policyUrl', '') || undefined, cacheFile: path.join(ctx.globalStorageUri.fsPath, 'policy-cache.json') }).then((r) => {
       this.policy = r.policy;
       for (const e of r.errors) { this.output.appendLine(`[policy] ${e}`); }
