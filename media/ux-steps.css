@@ -2,15 +2,16 @@
  * Loaded after chat.css, so rules here match chat.css's specificity and win by order. The rail/dot rules of chat.css
  * (".turn > :not(:first-child)::before/::after") are kept; only the dot offset is nudged for the taller rows. */
 
-/* ---- bigger step rows with a type icon, bold verb, muted target ---- */
-.tool.ux-step { font-size: 1em; margin: 4px 0; }
-.tool.ux-step > summary { min-height: 30px; padding: 4px 10px; gap: 8px; flex-wrap: wrap; font-size: 1.02em; }
+/* ---- step rows with a type icon, bold verb, muted target: slim (about half the old height); the row's padding and
+ * minimum height come from the density variables in ux-status.css ---- */
+.tool.ux-step { font-size: .88em; margin: 2px 0; }
+.tool.ux-step > summary { padding-inline: 8px; gap: 6px; flex-wrap: wrap; line-height: 1.15; }
 .tool.ux-step > summary:hover { background: var(--vscode-list-hoverBackground); }
 .tool.ux-step > summary:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
-.tool.ux-step .status { width: 16px; }
+.tool.ux-step .status { width: 14px; line-height: 1; }
 .tool.ux-step .label { min-width: 0; color: var(--vscode-descriptionForeground); }
 .tool.ux-step .label .ux-verb { color: var(--vscode-foreground); font-weight: 600; margin-right: .35em; }
-.ux-ic { flex: none; width: 18px; text-align: center; font-size: 13px; line-height: 1; opacity: .85; }
+.ux-ic { flex: none; width: 16px; text-align: center; font-size: 12px; line-height: 1; opacity: .85; }
 .ux-ic::before { content: '\2022'; }
 .tool[data-ux-kind="read"] .ux-ic::before { content: '\25A4'; }      /* document */
 .tool[data-ux-kind="search"] .ux-ic::before { content: '\2315'; font-size: 15px; }   /* magnifier-ish */
@@ -24,8 +25,8 @@
 .tool[data-ux-kind="web"] .ux-ic { color: var(--vscode-charts-green, #3fb950); }
 
 /* ---- timeline: dots line up with the taller rows ---- */
-.turn > .tool.ux-step::after { top: 11px; width: 10px; height: 10px; left: -20.5px; }
-.turn > .tool.ux-step:last-child::before { bottom: auto; height: 26px; }
+.turn > .tool.ux-step::after { top: 4px; width: 9px; height: 9px; left: -20px; }
+.turn > .tool.ux-step:last-child::before { bottom: auto; height: 9px; }
 .turn > .tool.ux-step.fail::after { box-shadow: 0 0 0 3px var(--vscode-sideBar-background), 0 0 0 4px var(--vscode-errorForeground); }
 .turn > .ux-run::after, .turn > .ux-group-toggle::after { top: 11px; }
 .turn > .ux-group-toggle::after { background: transparent; border: 1px solid var(--vscode-descriptionForeground, #888); }

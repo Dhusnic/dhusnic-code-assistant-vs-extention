@@ -1,0 +1,14 @@
+/* ux-suggest.css: the greyed next-prompt suggestion over the empty input box (ux-suggest.js). Colours come from the
+   theme; the line matches the textarea's padding and font, so accepting it does not make the text jump. */
+.ux-sg { position: absolute; left: 0; right: 0; display: flex; align-items: flex-start; gap: 6px; padding: 10px 8px 4px 10px; box-sizing: border-box; pointer-events: none; animation: ux-sg-in .18s ease-out; }
+.ux-sg[hidden] { display: none; }
+.ux-sg-text { pointer-events: auto; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; padding: 0; border: 0; background: none; font: inherit; text-align: left; cursor: text; color: var(--vscode-input-placeholderForeground, var(--vscode-descriptionForeground)); }
+.ux-sg-text:hover { color: var(--vscode-input-foreground); }
+.ux-sg-key { flex: none; font-family: var(--vscode-font-family); font-size: 10px; line-height: 15px; padding: 0 5px; border-radius: 3px; border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); color: var(--vscode-descriptionForeground); opacity: .8; }
+.ux-sg-x { pointer-events: auto; flex: none; margin-left: auto; border: 0; background: none; padding: 0 3px; font-size: 11px; line-height: 16px; border-radius: 3px; cursor: pointer; color: var(--vscode-descriptionForeground); opacity: 0; }
+#composer:hover .ux-sg-x, .ux-sg-x:focus-visible { opacity: .7; }
+.ux-sg-x:hover { background: var(--vscode-toolbar-hoverBackground); opacity: 1; }
+#composer.ux-sg-on #in::placeholder { color: transparent; }
+.ux-sg-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@keyframes ux-sg-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .ux-sg { animation: none; } }

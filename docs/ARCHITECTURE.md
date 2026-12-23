@@ -48,6 +48,7 @@ User types in the session tab (media/session.js)
 | Built-in skills | `resources/skills/` (docx, xlsx, pptx, pdf, skill-creator, import-memory, code-review, simplify, security-review, init, run, pr-creation, dataviz, update-config; lowest precedence, read-only; `NOTICE.md` lists origins and changes) |
 | Remote servers | `core/ssh.ts`, `core/remoteTools.ts`, `host/features/remote.ts`, `host/features/servers.ts` |
 | Web access | `core/web/` (see `core/web/types.ts` for the layout) |
+| Next-prompt suggestion | `core/promptSuggestion.ts` (the side call on the summary model, its cleanup, and when to ask or cancel), `media/ux-suggest.js` (the greyed line in the empty input box); `host/sessionPanel.ts` connects them |
 | Testing | `core/testing/` (`browser.ts`: CDP browser with tabs, iframes and shadow DOM; `tools.ts`: the agent tools; `locators.ts` and `playwright.ts`: recorded steps to Playwright code and test checks; `api.ts`, `data.ts`, `db.ts`, `targets.ts`), `host/features/testing.ts`; see [TESTING.md](TESTING.md) |
 | Editor features | `host/completions.ts` + `core/completion.ts` (ghost text: FIM via `/completions` per model family in `core/fim.ts`, chat fallback; open-tab and imported-signature context from `core/completionContext.ts`), `core/inlineEdit.ts`, `host/features/editorActions.ts` (light-bulb actions: fix, edit, document, generate tests), `host/features/scm.ts` (commit message button in Source Control), `host/diffProvider.ts` |
 | Updates | `core/updater.ts`, `core/updateKey.ts`, `host/updater.ts`, `scripts/sign-update.js` |
